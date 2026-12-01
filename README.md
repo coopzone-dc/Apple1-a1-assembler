@@ -56,7 +56,7 @@ One prompt (`>`), one letter per command. `?` shows the list.
 
 | Edit the text | | Assemble / run / transfer | |
 |---|---|---|---|
-| `A [n]` | add lines before line n (at the end if no number) | `M` | make: assemble; prints `entry-end` |
+| `A [n]` | add lines before line n, same as insert or at the end if no number | `M` | make: assemble; prints `entry-end` |
 | `R n` | replace line n | `G [addr]` | go: run at the first `.ORG` or at addr/label |
 | `D n [m]` | delete line(s) | `S` | save: print the source as Wozmon-style hex |
 | `L [n [m]]` | list | `P` | paste: load hex made by `S` (empty line ends) |
