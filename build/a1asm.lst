@@ -1,0 +1,2714 @@
+ca65 V2.18 - Ubuntu 2.19-2build1
+Main file   : src/a1asm.s
+Current file: src/a1asm.s
+
+000000r 1               ; ---------------------------------------------------------------------------
+000000r 1               ; a1asm -- editor + 6502/65C02 assembler for an Apple-1 (or clone)
+000000r 1               ; Written for the NMOS 6502; build with ca65/ld65 (see Makefile).
+000000r 1               ; ---------------------------------------------------------------------------
+000000r 1                       .p02
+000000r 1                       .include "config.inc"
+000000r 2               ; ---------------------------------------------------------------------------
+000000r 2               ; config.inc -- build-time configuration
+000000r 2               ; Any of the optional values can be overridden on the ca65 command line,
+000000r 2               ; e.g.  make CA65FLAGS="-D SYMMAX=128 -D RUBOUT_UNDERSCORE=0"
+000000r 2               ; (use decimal values with -D)
+000000r 2               ; ---------------------------------------------------------------------------
+000000r 2               
+000000r 2               ; ---- version, shown on the start-up / ? screen ----
+000000r 2               .define VERSION "1.0"
+000000r 2               
+000000r 2               ; ---- Apple-1 hardware / monitor ----
+000000r 2               .ifndef KBD
+000000r 2               KBD     = $D010             ; keyboard data
+000000r 2               .endif
+000000r 2               .ifndef KBDCR
+000000r 2               KBDCR   = $D011             ; keyboard control (bit 7 = key ready)
+000000r 2               .endif
+000000r 2               .ifndef DSP
+000000r 2               DSP     = $D012             ; display (bit 7 = busy)
+000000r 2               .endif
+000000r 2               .ifndef WOZMON
+000000r 2               WOZMON  = $FF00             ; where menu option X jumps to
+000000r 2               .endif
+000000r 2               
+000000r 2               ; ---- assembler defaults ----
+000000r 2               .ifndef DEFAULT_PC
+000000r 2               DEFAULT_PC = $0300          ; assembly address when no .ORG is given
+000000r 2               .endif
+000000r 2               .ifndef SYMMAX
+000000r 2               SYMMAX  = 256               ; symbol table capacity (11 bytes each)
+000000r 2               .endif
+000000r 2               .ifndef RUBOUT_UNDERSCORE
+000000r 2               RUBOUT_UNDERSCORE = 1       ; 1: '_' also acts as backspace (Woz convention)
+000000r 2               .endif
+000000r 2               
+000000r 2               ; ---- optional features (1 = include).  The defaults keep the image <= 4096
+000000r 2               ; bytes (a 4K ROM).  Turn them on with  make FEATURES="SYMLIST ROCKWELL ..."
+000000r 2               ; (and IMGSIZE=0x2000 for an 8K image) if you have room.
+000000r 2               .ifndef OPT_ROCKWELL
+000000r 2               OPT_ROCKWELL = 0            ; RMBn / SMBn / BBRn / BBSn bit instructions
+000000r 2               .endif
+000000r 2               .ifndef OPT_LOGIC
+000000r 2               OPT_LOGIC = 0               ; expression operators  &  |  ^
+000000r 2               .endif
+000000r 2               .ifndef OPT_RESFILL
+000000r 2               OPT_RESFILL = 0             ; .RES n,fill
+000000r 2               .endif
+000000r 2               .ifndef OPT_STARORG
+000000r 2               OPT_STARORG = 0             ; * = address  (use .ORG otherwise)
+000000r 2               .endif
+000000r 2               .ifndef OPT_BINARY
+000000r 2               OPT_BINARY = 0              ; %1010 binary numbers
+000000r 2               .endif
+000000r 2               .ifndef OPT_ERRLINE
+000000r 2               OPT_ERRLINE = 0             ; errors also show the offending source line
+000000r 2               .endif
+000000r 2               .ifndef OPT_SYMLIST
+000000r 2               OPT_SYMLIST = 1             ; T command: list the symbol table
+000000r 2               .endif
+000000r 2               
+000000r 2               LINEMAX = 78                ; longest input line
+000000r 2               SYMSIZE = 11                ; 8 name + 2 value + 1 flag
+000000r 2               
+000000r 2               ; ---- ASCII ----
+000000r 2               CR      = $0D
+000000r 2               LF      = $0A
+000000r 2               ESC     = $1B
+000000r 2               
+000000r 2               ; ---- addressing modes (index into opcode tables) ----
+000000r 2               M_IMP   = 0
+000000r 2               M_ACC   = 1
+000000r 2               M_IMM   = 2
+000000r 2               M_ZP    = 3
+000000r 2               M_ZPX   = 4
+000000r 2               M_ZPY   = 5
+000000r 2               M_ABS   = 6
+000000r 2               M_ABX   = 7
+000000r 2               M_ABY   = 8
+000000r 2               M_IND   = 9                 ; (abs)
+000000r 2               M_INX   = 10                ; (zp,X)
+000000r 2               M_INY   = 11                ; (zp),Y
+000000r 2               M_REL   = 12
+000000r 2               M_IZP   = 13                ; (zp)      65C02
+000000r 2               M_IAX   = 14                ; (abs,X)   65C02
+000000r 2               
+000000r 2               ; ---- operand syntax forms ----
+000000r 2               F_NONE  = 0
+000000r 2               F_IMM   = 1
+000000r 2               F_DIR   = 2
+000000r 2               F_DIRX  = 3
+000000r 2               F_DIRY  = 4
+000000r 2               F_INDY  = 5                 ; (e),Y
+000000r 2               F_INX   = 6                 ; (e,X)
+000000r 2               F_IND   = 7                 ; (e)
+000000r 2               
+000000r 2               ; ---- directive numbers ----
+000000r 2               D_ORG   = 0
+000000r 2               D_BYTE  = 1
+000000r 2               D_WORD  = 2
+000000r 2               D_RES   = 3
+000000r 2               D_EQU   = 4
+000000r 2               D_END   = 5
+000000r 2               D_ASCIIZ = 6
+000000r 2               D_P02   = 7
+000000r 2               D_PC02  = 8
+000000r 2               
+000000r 2               
+000000r 1                       .include "vars.inc"
+000000r 2               ; ---------------------------------------------------------------------------
+000000r 2               ; vars.inc -- zero page and RAM variables
+000000r 2               ; ---------------------------------------------------------------------------
+000000r 2               .segment "ZEROPAGE" : zeropage
+000000r 2               
+000000r 2  xx xx        ptr:      .res 2            ; general pointer
+000002r 2  xx xx        ptr2:     .res 2
+000004r 2  xx xx        sa:       .res 2            ; block move source
+000006r 2  xx xx        da:       .res 2            ; block move destination
+000008r 2  xx xx        ps:       .res 2            ; inline string pointer (puts)
+00000Ar 2  xx xx        srcend:   .res 2            ; -> $00 terminator after the last source line
+00000Cr 2  xx xx        asp:      .res 2            ; source read pointer during assembly
+00000Er 2  xx xx        pc:       .res 2            ; assembly program counter
+000010r 2  xx xx        val:      .res 2            ; expression result
+000012r 2  xx xx        lhs:      .res 2            ; expression left operand / scratch
+000014r 2  xx xx        lblp:     .res 2            ; -> symbol entry of label on current line
+000016r 2  xx xx        mp:       .res 2            ; -> opcode entries of the current mnemonic
+000018r 2  xx xx        runaddr:  .res 2            ; entry address for R)UN
+00001Ar 2  xx xx        lineno:   .res 2            ; current line number
+00001Cr 2  xx xx        argn:     .res 2            ; editor args
+00001Er 2  xx xx        argm:     .res 2
+000020r 2  xx xx        cnt2:     .res 2
+000022r 2  xx xx        dl:       .res 2
+000024r 2               
+000024r 2  xx           t0:       .res 1
+000025r 2  xx           t1:       .res 1
+000026r 2  xx           t2:       .res 1
+000027r 2  xx           cur:      .res 1            ; parse cursor into linebuf
+000028r 2  xx           pass:     .res 1
+000029r 2  xx           cpu:      .res 1            ; 0 = 6502, 1 = 65C02 (current)
+00002Ar 2  xx           escf:     .res 1            ; set by getline when ESC was pressed
+00002Br 2  xx           fwd:      .res 1            ; last expression had a forward reference
+00002Cr 2  xx           form:     .res 1
+00002Dr 2  xx           mode:     .res 1
+00002Er 2  xx           opc:      .res 1
+00002Fr 2  xx           radix:    .res 1
+000030r 2  xx           cnt:      .res 1
+000031r 2  xx           opchr:    .res 1
+000032r 2  xx           endflag:  .res 1
+000033r 2  xx           orgseen:  .res 1
+000034r 2  xx           len:      .res 1
+000035r 2  xx           stksave:  .res 1
+000036r 2  xx           asmact:   .res 1            ; assembling (errors show the line)
+000037r 2  xx xx xx xx  tok:      .res 8            ; current identifier, zero padded
+00003Br 2  xx xx xx xx  
+00003Fr 2               
+00003Fr 2               .segment "BSS"
+000000r 2               
+000000r 2  xx xx xx xx  linebuf:  .res LINEMAX+2
+000004r 2  xx xx xx xx  
+000008r 2  xx xx xx xx  
+000050r 2  xx xx xx xx  symtab:   .res SYMMAX*SYMSIZE+1   ; first byte 0 = end of table
+000054r 2  xx xx xx xx  
+000058r 2  xx xx xx xx  
+000B51r 2               srcbuf:                     ; source text lives from here to RAMTOP
+000B51r 2               
+000B51r 2               SYMLIM = symtab + SYMMAX*SYMSIZE
+000B51r 2               
+000B51r 1                       .import __RAMTOP__, __PROT__
+000B51r 1               
+000B51r 1                       .segment "STARTUP"
+000000r 1  4C rr rr     start:      jmp coldstart           ; ORG+0 : cold start (clears source)
+000003r 1  4C rr rr     restart:    jmp warmstart           ; ORG+3 : warm start (keeps source)
+000006r 1               
+000006r 1                       .segment "CODE"
+000000r 1                       .include "main.inc"
+000000r 2               ; ---------------------------------------------------------------------------
+000000r 2               ; main.inc -- start-up, command prompt, assemble driver, run, save, load
+000000r 2               ; ---------------------------------------------------------------------------
+000000r 2               coldstart:
+000000r 2  20 rr rr         jsr init
+000003r 2  20 rr rr         jsr clearsrc
+000006r 2  4C rr rr         jmp help
+000009r 2               
+000009r 2               warmstart:
+000009r 2  20 rr rr         jsr init
+00000Cr 2  20 rr rr         jsr adopt
+00000Fr 2  4C rr rr         jmp help
+000012r 2               
+000012r 2               init:
+000012r 2  D8               cld
+000013r 2  BA               tsx
+000014r 2  86 rr            stx stksave
+000016r 2  A9 00            lda #0
+000018r 2  85 rr            sta asmact
+00001Ar 2  8D rr rr         sta symtab              ; empty symbol table
+00001Dr 2  60               rts
+00001Er 2               
+00001Er 2               ; clearsrc: empty source, symbol table and default run address
+00001Er 2               clearsrc:
+00001Er 2  A9 rr            lda #<srcbuf
+000020r 2  85 rr            sta srcend
+000022r 2  A9 rr            lda #>srcbuf
+000024r 2  85 rr            sta srcend+1
+000026r 2  A9 00            lda #<DEFAULT_PC
+000028r 2  85 rr            sta runaddr
+00002Ar 2  A9 03            lda #>DEFAULT_PC
+00002Cr 2  85 rr            sta runaddr+1
+00002Er 2  A0 00            ldy #0
+000030r 2  98               tya
+000031r 2  91 rr            sta (srcend),y
+000033r 2  60               rts
+000034r 2               
+000034r 2               ; adopt: look for source text at SRCBUF that was put there from outside
+000034r 2               ; (the S)AVE hex pasted into Wozmon).  If it is valid source text it becomes
+000034r 2               ; the current source.  Otherwise the existing source is kept when SRCEND is
+000034r 2               ; sane, else everything is cleared.
+000034r 2               adopt:
+000034r 2  A9 rr            lda #<srcbuf
+000036r 2  85 rr            sta sa
+000038r 2  A9 rr            lda #>srcbuf
+00003Ar 2  85 rr            sta sa+1
+00003Cr 2  20 rr rr         jsr chktext
+00003Fr 2  90 09            bcc @bad
+000041r 2  A5 rr            lda ptr
+000043r 2  85 rr            sta srcend
+000045r 2  A5 rr            lda ptr+1
+000047r 2  85 rr            sta srcend+1
+000049r 2  60               rts
+00004Ar 2               @bad:
+00004Ar 2  A5 rr            lda srcend+1            ; SRCEND inside SRCBUF..RAMTOP (by page)?
+00004Cr 2  C9 rr            cmp #>srcbuf
+00004Er 2  90 CE            bcc clearsrc
+000050r 2  C9 rr            cmp #>__RAMTOP__+1
+000052r 2  B0 CA            bcs clearsrc
+000054r 2  A0 00            ldy #0
+000056r 2  B1 rr            lda (srcend),y          ; and points at a $00 ?
+000058r 2  D0 C4            bne clearsrc
+00005Ar 2  60               rts                     ; keep what we had
+00005Br 2               
+00005Br 2               ; chktext: is there valid source text at SA?  Valid = CR, TAB and printable
+00005Br 2               ; characters ended by a $00, and the last line complete.  C=1 if valid and
+00005Br 2               ; PTR -> the $00.  Uses PTR and LHS.
+00005Br 2               chktext:
+00005Br 2  A5 rr            lda sa
+00005Dr 2  85 rr            sta ptr
+00005Fr 2  A5 rr            lda sa+1
+000061r 2  85 rr            sta ptr+1
+000063r 2  A0 00            ldy #0
+000065r 2               @scan:
+000065r 2  B1 rr            lda (ptr),y
+000067r 2  F0 1A            beq @end
+000069r 2  C9 0D            cmp #CR
+00006Br 2  F0 0C            beq @next
+00006Dr 2  C9 09            cmp #9
+00006Fr 2  F0 08            beq @next
+000071r 2  C9 20            cmp #' '
+000073r 2  90 0C            bcc @bad
+000075r 2  C9 7F            cmp #$7F
+000077r 2  B0 08            bcs @bad
+000079r 2               @next:
+000079r 2  E6 rr            inc ptr
+00007Br 2  D0 E8            bne @scan
+00007Dr 2  E6 rr            inc ptr+1
+00007Fr 2  D0 E4            bne @scan
+000081r 2               @bad:
+000081r 2  18               clc
+000082r 2  60               rts
+000083r 2               @end:
+000083r 2  A5 rr            lda ptr                 ; empty text is not valid
+000085r 2  C5 rr            cmp sa
+000087r 2  D0 06            bne @last
+000089r 2  A5 rr            lda ptr+1
+00008Br 2  C5 rr            cmp sa+1
+00008Dr 2  F0 F2            beq @bad
+00008Fr 2               @last:
+00008Fr 2  38               sec                     ; the byte before the $00 must be a CR
+000090r 2  A5 rr            lda ptr
+000092r 2  E9 01            sbc #1
+000094r 2  85 rr            sta lhs
+000096r 2  A5 rr            lda ptr+1
+000098r 2  E9 00            sbc #0
+00009Ar 2  85 rr            sta lhs+1
+00009Cr 2  B1 rr            lda (lhs),y
+00009Er 2  C9 0D            cmp #CR
+0000A0r 2  D0 DF            bne @bad
+0000A2r 2  38               sec
+0000A3r 2  60               rts
+0000A4r 2               
+0000A4r 2               ; ---- command prompt ---------------------------------------------------------
+0000A4r 2               help:
+0000A4r 2  20 rr rr         jsr puts
+0000A7r 2  0D 41 31 41      .byte CR,"A1ASM V",VERSION,CR
+0000ABr 2  53 4D 20 56  
+0000AFr 2  31 2E 30 0D  
+0000B3r 2  41 29 44 44      .byte "A)DD R)EPL D)EL L)IST N)EW",CR
+0000B7r 2  20 52 29 45  
+0000BBr 2  50 4C 20 44  
+0000CEr 2  4D 29 41 4B      .byte "M)AKE G)O "
+0000D2r 2  45 20 47 29  
+0000D6r 2  4F 20        
+0000D8r 2               .if OPT_SYMLIST
+0000D8r 2  54 29 41 42      .byte "T)ABLE "
+0000DCr 2  4C 45 20     
+0000DFr 2               .endif
+0000DFr 2  53 29 41 56      .byte "S)AVE P)ASTE X)IT",CR,0
+0000E3r 2  45 20 50 29  
+0000E7r 2  41 53 54 45  
+0000F2r 2               
+0000F2r 2               menu:
+0000F2r 2  A6 rr            ldx stksave
+0000F4r 2  9A               txs
+0000F5r 2  A9 3E            lda #'>'
+0000F7r 2  20 rr rr         jsr putc
+0000FAr 2  20 rr rr         jsr getline
+0000FDr 2  AD rr rr         lda linebuf
+000100r 2  F0 F0            beq menu
+000102r 2  A2 01            ldx #1
+000104r 2  86 rr            stx cur
+000106r 2  A2 00            ldx #0
+000108r 2               @find:
+000108r 2  DD rr rr         cmp cmdtab,x
+00010Br 2  F0 0A            beq @go
+00010Dr 2  E8               inx
+00010Er 2  E8               inx
+00010Fr 2  E8               inx
+000110r 2  E0 24            cpx #NCMD*3
+000112r 2  D0 F4            bne @find
+000114r 2  4C rr rr         jmp ed_err
+000117r 2               @go:
+000117r 2  BD rr rr         lda cmdtab+2,x          ; push address-1 and RTS to it
+00011Ar 2  48               pha
+00011Br 2  BD rr rr         lda cmdtab+1,x
+00011Er 2  48               pha
+00011Fr 2  60               rts
+000120r 2               
+000120r 2               exit:
+000120r 2  A9 rr            lda #>restart           ; show the warm start address
+000122r 2  20 rr rr         jsr prhex
+000125r 2  A9 rr            lda #<restart
+000127r 2  20 rr rr         jsr prhex
+00012Ar 2  4C 00 FF         jmp WOZMON
+00012Dr 2               
+00012Dr 2               ; prwd: print the zero page word at ZP address X as 4 hex digits
+00012Dr 2               prwd:
+00012Dr 2  B5 01            lda 1,x
+00012Fr 2  20 rr rr         jsr prhex
+000132r 2  B5 00            lda 0,x
+000134r 2  4C rr rr         jmp prhex
+000137r 2               
+000137r 2               ; ---- assemble ---------------------------------------------------------------
+000137r 2               assemble:
+000137r 2  A9 00            lda #0
+000139r 2  8D rr rr         sta symtab              ; empty symbol table
+00013Cr 2  A9 01            lda #1
+00013Er 2  85 rr            sta asmact
+000140r 2  85 rr            sta pass
+000142r 2  20 rr rr         jsr dopass
+000145r 2  A9 02            lda #2
+000147r 2  85 rr            sta pass
+000149r 2  20 rr rr         jsr clrflags
+00014Cr 2  20 rr rr         jsr dopass
+00014Fr 2  A9 00            lda #0
+000151r 2  85 rr            sta asmact
+000153r 2  A2 rr            ldx #runaddr            ; "ENTRY-END"
+000155r 2  20 rr rr         jsr prwd
+000158r 2  A9 2D            lda #'-'
+00015Ar 2  20 rr rr         jsr putc
+00015Dr 2  A2 rr            ldx #pc
+00015Fr 2  20 rr rr         jsr prwd
+000162r 2  20 rr rr         jsr crlf
+000165r 2  4C rr rr         jmp menu
+000168r 2               
+000168r 2               ; ---- run ---------------------------------------------------------------------
+000168r 2               run:                        ; G [address]
+000168r 2  20 rr rr         jsr skipsp
+00016Br 2  C9 00            cmp #0
+00016Dr 2  F0 12            beq @go
+00016Fr 2  A9 02            lda #2
+000171r 2  85 rr            sta pass
+000173r 2  20 rr rr         jsr eval
+000176r 2  20 rr rr         jsr chkend
+000179r 2  A5 rr            lda val
+00017Br 2  85 rr            sta runaddr
+00017Dr 2  A5 rr            lda val+1
+00017Fr 2  85 rr            sta runaddr+1
+000181r 2               @go:
+000181r 2  D8               cld
+000182r 2  20 rr rr         jsr dojmp
+000185r 2  4C rr rr         jmp menu
+000188r 2               dojmp:
+000188r 2  6C rr rr         jmp (runaddr)
+00018Br 2               
+00018Br 2               ; ---- save: dump source as Wozmon style hex ---------------------------------
+00018Br 2               save:
+00018Br 2  A9 rr            lda #<srcbuf
+00018Dr 2  85 rr            sta ptr
+00018Fr 2  A9 rr            lda #>srcbuf
+000191r 2  85 rr            sta ptr+1
+000193r 2               @line:
+000193r 2  20 rr rr         jsr crlf
+000196r 2  A2 rr            ldx #ptr
+000198r 2  20 rr rr         jsr prwd
+00019Br 2  A9 3A            lda #':'
+00019Dr 2  20 rr rr         jsr putc
+0001A0r 2  A2 08            ldx #8
+0001A2r 2               @byte:
+0001A2r 2  A9 20            lda #' '
+0001A4r 2  20 rr rr         jsr putc
+0001A7r 2  A0 00            ldy #0
+0001A9r 2  B1 rr            lda (ptr),y
+0001ABr 2  48               pha
+0001ACr 2  20 rr rr         jsr prhex
+0001AFr 2  68               pla
+0001B0r 2  F0 0B            beq @done               ; the $00 terminator was the last byte
+0001B2r 2  E6 rr            inc ptr
+0001B4r 2  D0 02            bne @n2
+0001B6r 2  E6 rr            inc ptr+1
+0001B8r 2               @n2:
+0001B8r 2  CA               dex
+0001B9r 2  D0 E7            bne @byte
+0001BBr 2  F0 D6            beq @line
+0001BDr 2               @done:
+0001BDr 2  20 rr rr         jsr crlf
+0001C0r 2  4C rr rr         jmp menu
+0001C3r 2               
+0001C3r 2               ; ---- load: accept pasted hex ------------------------------------------------
+0001C3r 2               ; The data is staged in free memory above the current source, checked, and
+0001C3r 2               ; only then moved down over the old source.  A bad paste changes nothing.
+0001C3r 2               load:
+0001C3r 2  A9 10            lda #16
+0001C5r 2  85 rr            sta radix
+0001C7r 2  20 rr rr         jsr getline
+0001CAr 2  98               tya
+0001CBr 2  D0 0F            bne @init
+0001CDr 2  20 rr rr         jsr puts                ; nothing pasted: keep the source
+0001D0r 2  4E 4F 20 44      .byte "NO DATA",CR,0
+0001D4r 2  41 54 41 0D  
+0001D8r 2  00           
+0001D9r 2  4C rr rr         jmp menu
+0001DCr 2               @init:
+0001DCr 2  18               clc
+0001DDr 2  A5 rr            lda srcend
+0001DFr 2  69 01            adc #1
+0001E1r 2  85 rr            sta sa
+0001E3r 2  85 rr            sta ptr2
+0001E5r 2  A5 rr            lda srcend+1
+0001E7r 2  69 00            adc #0
+0001E9r 2  85 rr            sta sa+1
+0001EBr 2  85 rr            sta ptr2+1
+0001EDr 2  D0 06            bne @proc
+0001EFr 2               @line:
+0001EFr 2  20 rr rr         jsr getline
+0001F2r 2  98               tya
+0001F3r 2  F0 45            beq @fin
+0001F5r 2               @proc:
+0001F5r 2  A9 00            lda #0
+0001F7r 2  85 rr            sta t0
+0001F9r 2  85 rr            sta t1
+0001FBr 2  AA               tax
+0001FCr 2               @ch:
+0001FCr 2  BD rr rr         lda linebuf,x
+0001FFr 2  F0 30            beq @eol
+000201r 2  E8               inx
+000202r 2  C9 3A            cmp #':'
+000204r 2  F0 1D            beq @colon
+000206r 2  C9 20            cmp #' '
+000208r 2  F0 21            beq @sep
+00020Ar 2  C9 09            cmp #9
+00020Cr 2  F0 1D            beq @sep
+00020Er 2  20 rr rr         jsr getdigit
+000211r 2  90 24            bcc @bad                ; not a hex dump
+000213r 2  85 rr            sta lhs
+000215r 2  A5 rr            lda t0
+000217r 2  0A               asl a
+000218r 2  0A               asl a
+000219r 2  0A               asl a
+00021Ar 2  0A               asl a
+00021Br 2  05 rr            ora lhs
+00021Dr 2  85 rr            sta t0
+00021Fr 2  E6 rr            inc t1
+000221r 2  D0 D9            bne @ch
+000223r 2               @colon:                     ; an address: ignored
+000223r 2  A9 00            lda #0
+000225r 2  85 rr            sta t0
+000227r 2  85 rr            sta t1
+000229r 2  F0 D1            beq @ch
+00022Br 2               @sep:
+00022Br 2  20 rr rr         jsr flush
+00022Er 2  4C rr rr         jmp @ch
+000231r 2               @eol:
+000231r 2  20 rr rr         jsr flush
+000234r 2  4C rr rr         jmp @line
+000237r 2               @bad:
+000237r 2  4C rr rr         jmp hexbad
+00023Ar 2               @fin:
+00023Ar 2  38               sec                     ; DA -> last staged byte, must be the $00
+00023Br 2  A5 rr            lda ptr2
+00023Dr 2  E9 01            sbc #1
+00023Fr 2  85 rr            sta da
+000241r 2  A5 rr            lda ptr2+1
+000243r 2  E9 00            sbc #0
+000245r 2  85 rr            sta da+1
+000247r 2  20 rr rr         jsr chktext
+00024Ar 2  90 0C            bcc @notext
+00024Cr 2  A5 rr            lda ptr                 ; the first $00 must be that one
+00024Er 2  C5 rr            cmp da
+000250r 2  D0 06            bne @notext
+000252r 2  A5 rr            lda ptr+1
+000254r 2  C5 rr            cmp da+1
+000256r 2  F0 08            beq @move
+000258r 2               @notext:
+000258r 2  20 rr rr         jsr fail
+00025Br 2  54 45 58 54      .byte "TEXT",0
+00025Fr 2  00           
+000260r 2               @move:
+000260r 2  A9 rr            lda #<srcbuf
+000262r 2  85 rr            sta ptr
+000264r 2  A9 rr            lda #>srcbuf
+000266r 2  85 rr            sta ptr+1
+000268r 2               @copy:
+000268r 2  A0 00            ldy #0
+00026Ar 2  B1 rr            lda (sa),y
+00026Cr 2  91 rr            sta (ptr),y
+00026Er 2  A5 rr            lda sa
+000270r 2  C5 rr            cmp da
+000272r 2  D0 06            bne @adv
+000274r 2  A5 rr            lda sa+1
+000276r 2  C5 rr            cmp da+1
+000278r 2  F0 0E            beq @done
+00027Ar 2               @adv:
+00027Ar 2  E6 rr            inc sa
+00027Cr 2  D0 02            bne @a1
+00027Er 2  E6 rr            inc sa+1
+000280r 2               @a1:
+000280r 2  E6 rr            inc ptr
+000282r 2  D0 E4            bne @copy
+000284r 2  E6 rr            inc ptr+1
+000286r 2  D0 E0            bne @copy
+000288r 2               @done:
+000288r 2  A5 rr            lda ptr
+00028Ar 2  85 rr            sta srcend
+00028Cr 2  A5 rr            lda ptr+1
+00028Er 2  85 rr            sta srcend+1
+000290r 2  20 rr rr         jsr puts
+000293r 2  4F 4B 0D 00      .byte "OK",CR,0
+000297r 2  4C rr rr         jmp menu
+00029Ar 2               
+00029Ar 2               ; flush: store the pending hex byte (T0, T1 = digit count) if there is one
+00029Ar 2               flush:
+00029Ar 2  A5 rr            lda t1
+00029Cr 2  F0 20            beq @ret
+00029Er 2  C9 02            cmp #2
+0002A0r 2  D0 20            bne hexbad              ; bytes are exactly two digits
+0002A2r 2  A5 rr            lda ptr2
+0002A4r 2  C9 rr            cmp #<__RAMTOP__
+0002A6r 2  A5 rr            lda ptr2+1
+0002A8r 2  E9 rr            sbc #>__RAMTOP__
+0002AAr 2  B0 13            bcs @full
+0002ACr 2  A0 00            ldy #0
+0002AEr 2  A5 rr            lda t0
+0002B0r 2  91 rr            sta (ptr2),y
+0002B2r 2  E6 rr            inc ptr2
+0002B4r 2  D0 02            bne @clr
+0002B6r 2  E6 rr            inc ptr2+1
+0002B8r 2               @clr:
+0002B8r 2  A9 00            lda #0
+0002BAr 2  85 rr            sta t0
+0002BCr 2  85 rr            sta t1
+0002BEr 2               @ret:
+0002BEr 2  60               rts
+0002BFr 2               @full:
+0002BFr 2  4C rr rr         jmp err_full
+0002C2r 2               hexbad:
+0002C2r 2  20 rr rr         jsr fail
+0002C5r 2  48 45 58 00      .byte "HEX",0
+0002C9r 2               
+0002C9r 2               ; ---- error reporting --------------------------------------------------------
+0002C9r 2               ; Errors are raised with  JSR FAIL  followed by the message text and a $00.
+0002C9r 2               ; FAIL never returns: it resets the stack and goes back to the prompt.
+0002C9r 2               err_full:
+0002C9r 2  20 rr rr         jsr fail
+0002CCr 2  46 55 4C 4C      .byte "FULL",0
+0002D0r 2  00           
+0002D1r 2               err_range:
+0002D1r 2  20 rr rr         jsr fail
+0002D4r 2  52 41 4E 47      .byte "RANGE",0
+0002D8r 2  45 00        
+0002DAr 2               
+0002DAr 2               fail:
+0002DAr 2  20 rr rr         jsr puts
+0002DDr 2  0D 2A 2A 20      .byte CR,"** ",0
+0002E1r 2  00           
+0002E2r 2  68               pla                     ; the message follows the JSR
+0002E3r 2  85 rr            sta ps
+0002E5r 2  68               pla
+0002E6r 2  85 rr            sta ps+1
+0002E8r 2  A6 rr            ldx stksave
+0002EAr 2  9A               txs
+0002EBr 2  20 rr rr         jsr prstr
+0002EEr 2  A5 rr            lda asmact
+0002F0r 2  F0 1C            beq @end
+0002F2r 2  20 rr rr         jsr puts
+0002F5r 2  20 4C 49 4E      .byte " LINE ",0
+0002F9r 2  45 20 00     
+0002FCr 2  A5 rr            lda lineno
+0002FEr 2  85 rr            sta val
+000300r 2  A5 rr            lda lineno+1
+000302r 2  85 rr            sta val+1
+000304r 2  20 rr rr         jsr prdec
+000307r 2  20 rr rr         jsr crlf
+00030Ar 2               .if OPT_ERRLINE
+00030Ar 2                   ldy #0
+00030Ar 2               @text:
+00030Ar 2                   lda linebuf,y
+00030Ar 2                   beq @tdone
+00030Ar 2                   cmp #9
+00030Ar 2                   bne @tput
+00030Ar 2                   lda #' '
+00030Ar 2               @tput:
+00030Ar 2                   jsr putc
+00030Ar 2                   iny
+00030Ar 2                   bne @text
+00030Ar 2               @tdone:
+00030Ar 2               .endif
+00030Ar 2  A9 00            lda #0
+00030Cr 2  85 rr            sta asmact
+00030Er 2               @end:
+00030Er 2  20 rr rr         jsr crlf
+000311r 2  4C rr rr         jmp menu
+000314r 2               
+000314r 1                       .include "io.inc"
+000314r 2               ; ---------------------------------------------------------------------------
+000314r 2               ; io.inc -- console I/O and number printing (self-contained, no monitor calls)
+000314r 2               ; ---------------------------------------------------------------------------
+000314r 2               
+000314r 2               ; putc: print A.  Preserves A, X, Y.
+000314r 2               putc:
+000314r 2  48               pha
+000315r 2  09 80            ora #$80
+000317r 2               @wait:
+000317r 2  2C 12 D0         bit DSP
+00031Ar 2  30 FB            bmi @wait
+00031Cr 2  8D 12 D0         sta DSP
+00031Fr 2  68               pla
+000320r 2  60               rts
+000321r 2               
+000321r 2               crlf:
+000321r 2  A9 0D            lda #CR
+000323r 2  4C rr rr         jmp putc
+000326r 2               
+000326r 2               ; puts: print the zero-terminated string that follows the JSR
+000326r 2               puts:
+000326r 2  68               pla
+000327r 2  85 rr            sta ps
+000329r 2  68               pla
+00032Ar 2  85 rr            sta ps+1
+00032Cr 2  20 rr rr         jsr prstr
+00032Fr 2  A5 rr            lda ps+1
+000331r 2  48               pha
+000332r 2  A5 rr            lda ps
+000334r 2  48               pha
+000335r 2  60               rts
+000336r 2               
+000336r 2               ; prstr: print the string after the byte PS points to; PS ends at its $00
+000336r 2               prstr:
+000336r 2  A0 00            ldy #0
+000338r 2               @next:
+000338r 2  E6 rr            inc ps
+00033Ar 2  D0 02            bne @fetch
+00033Cr 2  E6 rr            inc ps+1
+00033Er 2               @fetch:
+00033Er 2  B1 rr            lda (ps),y
+000340r 2  F0 06            beq @done
+000342r 2  20 rr rr         jsr putc
+000345r 2  4C rr rr         jmp @next
+000348r 2               @done:
+000348r 2  60               rts
+000349r 2               
+000349r 2               ; prhex: print A as two hex digits.  Preserves X, Y.
+000349r 2               prhex:
+000349r 2  48               pha
+00034Ar 2  4A               lsr a
+00034Br 2  4A               lsr a
+00034Cr 2  4A               lsr a
+00034Dr 2  4A               lsr a
+00034Er 2  20 rr rr         jsr prnib
+000351r 2  68               pla
+000352r 2  29 0F            and #$0F
+000354r 2               prnib:
+000354r 2  09 30            ora #'0'
+000356r 2  C9 3A            cmp #'9'+1
+000358r 2  90 02            bcc @out
+00035Ar 2  69 06            adc #6
+00035Cr 2               @out:
+00035Cr 2  4C rr rr         jmp putc
+00035Fr 2               
+00035Fr 2               ; prdec: print VAL as four decimal digits (0-9999)
+00035Fr 2               prdec:
+00035Fr 2  A0 00            ldy #0
+000361r 2               @digit:
+000361r 2  A2 30            ldx #'0'
+000363r 2               @sub:
+000363r 2  38               sec
+000364r 2  A5 rr            lda val
+000366r 2  F9 rr rr         sbc p10,y
+000369r 2  48               pha
+00036Ar 2  A5 rr            lda val+1
+00036Cr 2  F9 rr rr         sbc p10+1,y
+00036Fr 2  90 08            bcc @got
+000371r 2  85 rr            sta val+1
+000373r 2  68               pla
+000374r 2  85 rr            sta val
+000376r 2  E8               inx
+000377r 2  D0 EA            bne @sub
+000379r 2               @got:
+000379r 2  68               pla
+00037Ar 2  8A               txa
+00037Br 2  20 rr rr         jsr putc
+00037Er 2  C8               iny
+00037Fr 2  C8               iny
+000380r 2  C0 08            cpy #8
+000382r 2  D0 DD            bne @digit
+000384r 2  60               rts
+000385r 2               
+000385r 2               ; prlineno: print LINENO (3 digits, zero padded) and a space
+000385r 2               prlineno:
+000385r 2  A5 rr            lda lineno
+000387r 2  85 rr            sta val
+000389r 2  A5 rr            lda lineno+1
+00038Br 2  85 rr            sta val+1
+00038Dr 2  20 rr rr         jsr prdec
+000390r 2  A9 20            lda #' '
+000392r 2  4C rr rr         jmp putc
+000395r 2               
+000395r 2               ; getc: wait for a key, return it in A (bit 7 stripped)
+000395r 2               getc:
+000395r 2  AD 11 D0         lda KBDCR
+000398r 2  10 FB            bpl getc
+00039Ar 2  AD 10 D0         lda KBD
+00039Dr 2  29 7F            and #$7F
+00039Fr 2  60               rts
+0003A0r 2               
+0003A0r 2               ; getkey: getc with lower case folded to upper case
+0003A0r 2               getkey:
+0003A0r 2  20 rr rr         jsr getc
+0003A3r 2  C9 61            cmp #'a'
+0003A5r 2  90 06            bcc @ret
+0003A7r 2  C9 7B            cmp #'z'+1
+0003A9r 2  B0 02            bcs @ret
+0003ABr 2  29 DF            and #$DF
+0003ADr 2               @ret:
+0003ADr 2  60               rts
+0003AEr 2               
+0003AEr 2               ; getline: edit a line into LINEBUF (zero terminated, upper-cased, echoed).
+0003AEr 2               ; Returns Y = length, CUR = 0.  ESC aborts the line (empty, ESCF = 1).
+0003AEr 2               ; TAB is stored as $09 and echoed as spaces to the next multiple of 8.
+0003AEr 2               getline:
+0003AEr 2  A0 00            ldy #0
+0003B0r 2  84 rr            sty escf
+0003B2r 2  84 rr            sty t0                  ; display column (for TAB stops)
+0003B4r 2               @key:
+0003B4r 2  20 rr rr         jsr getkey
+0003B7r 2  C9 0D            cmp #CR
+0003B9r 2  F0 54            beq @eol
+0003BBr 2  C9 1B            cmp #ESC
+0003BDr 2  F0 45            beq @esc
+0003BFr 2  C9 08            cmp #$08
+0003C1r 2  F0 33            beq @bs
+0003C3r 2  C9 7F            cmp #$7F
+0003C5r 2  F0 2F            beq @bs
+0003C7r 2               .if RUBOUT_UNDERSCORE
+0003C7r 2  C9 5F            cmp #'_'
+0003C9r 2  F0 2B            beq @bs
+0003CBr 2               .endif
+0003CBr 2  C9 09            cmp #9
+0003CDr 2  F0 04            beq @ok
+0003CFr 2  C9 20            cmp #' '                ; other control characters (LF ...) are ignored
+0003D1r 2  90 E1            bcc @key
+0003D3r 2               @ok:
+0003D3r 2  C0 4E            cpy #LINEMAX
+0003D5r 2  B0 DD            bcs @key
+0003D7r 2  99 rr rr         sta linebuf,y
+0003DAr 2  C8               iny
+0003DBr 2  C9 09            cmp #9
+0003DDr 2  F0 08            beq @tab
+0003DFr 2  20 rr rr         jsr putc
+0003E2r 2  E6 rr            inc t0
+0003E4r 2  4C rr rr         jmp @key
+0003E7r 2               @tab:                       ; a TAB is stored as one byte but echoed as
+0003E7r 2  A9 20            lda #' '                ; spaces up to the next multiple of 8
+0003E9r 2  20 rr rr         jsr putc
+0003ECr 2  E6 rr            inc t0
+0003EEr 2  A5 rr            lda t0
+0003F0r 2  29 07            and #7
+0003F2r 2  D0 F3            bne @tab
+0003F4r 2  F0 BE            beq @key
+0003F6r 2               @bs:
+0003F6r 2  98               tya
+0003F7r 2  F0 BB            beq @key
+0003F9r 2  88               dey
+0003FAr 2  C6 rr            dec t0
+0003FCr 2  A9 5F            lda #'_'
+0003FEr 2  20 rr rr         jsr putc
+000401r 2  4C rr rr         jmp @key
+000404r 2               @esc:
+000404r 2  A9 01            lda #1
+000406r 2  85 rr            sta escf
+000408r 2  A9 5C            lda #$5C                ; backslash, like Wozmon
+00040Ar 2  20 rr rr         jsr putc
+00040Dr 2  A0 00            ldy #0
+00040Fr 2               @eol:
+00040Fr 2  A9 00            lda #0
+000411r 2  99 rr rr         sta linebuf,y
+000414r 2  85 rr            sta cur
+000416r 2  20 rr rr         jsr crlf
+000419r 2  60               rts
+00041Ar 2               
+00041Ar 1                       .include "editor.inc"
+00041Ar 2               ; ---------------------------------------------------------------------------
+00041Ar 2               ; editor.inc -- line editor commands (dispatched from the main prompt).
+00041Ar 2               ; Source is CR-terminated lines in SRCBUF, ended by a $00 byte (at SRCEND).
+00041Ar 2               ; Line numbers are 1 based positions.
+00041Ar 2               ; ---------------------------------------------------------------------------
+00041Ar 2               ; setline: LINENO = VAL
+00041Ar 2               setline:
+00041Ar 2  A5 rr            lda val
+00041Cr 2  85 rr            sta lineno
+00041Er 2  A5 rr            lda val+1
+000420r 2  85 rr            sta lineno+1
+000422r 2  60               rts
+000423r 2               
+000423r 2               ed_err:
+000423r 2  A9 3F            lda #'?'
+000425r 2  20 rr rr         jsr putc
+000428r 2  20 rr rr         jsr crlf
+00042Br 2  4C rr rr         jmp menu
+00042Er 2               
+00042Er 2               ; A [n]: add lines before line n, or at the end if no (valid) number is given
+00042Er 2               ed_add:
+00042Er 2  20 rr rr         jsr getnum
+000431r 2  90 08            bcc @end
+000433r 2  20 rr rr         jsr setline
+000436r 2  20 rr rr         jsr findline
+000439r 2  B0 16            bcs @go
+00043Br 2               @end:
+00043Br 2  A9 FF            lda #$FF                ; walk all lines: VAL = $FFFF - count
+00043Dr 2  85 rr            sta val
+00043Fr 2  85 rr            sta val+1
+000441r 2  20 rr rr         jsr findline            ; PTR = end of text
+000444r 2  38               sec
+000445r 2  A9 00            lda #0                  ; LINENO = count + 1 = -VAL
+000447r 2  E5 rr            sbc val
+000449r 2  85 rr            sta lineno
+00044Br 2  A9 00            lda #0
+00044Dr 2  E5 rr            sbc val+1
+00044Fr 2  85 rr            sta lineno+1
+000451r 2               @go:
+000451r 2  20 rr rr         jsr inputmode
+000454r 2  4C rr rr         jmp menu
+000457r 2               
+000457r 2               ; R n: replace line n ('.' or ESC keeps the old line)
+000457r 2               ed_repl:
+000457r 2  20 rr rr         jsr getnum
+00045Ar 2  90 2F            bcc @err
+00045Cr 2  20 rr rr         jsr setline
+00045Fr 2  20 rr rr         jsr findline
+000462r 2  90 27            bcc @err
+000464r 2  A5 rr            lda ptr
+000466r 2  85 rr            sta ptr2                ; PTR2 = start of old line
+000468r 2  A5 rr            lda ptr+1
+00046Ar 2  85 rr            sta ptr2+1
+00046Cr 2  20 rr rr         jsr prlineno            ; show the old line (PTR -> its end)
+00046Fr 2  20 rr rr         jsr prline
+000472r 2  20 rr rr         jsr prlineno
+000475r 2  20 rr rr         jsr getline
+000478r 2  20 rr rr         jsr lineend
+00047Br 2  B0 0B            bcs @done
+00047Dr 2  A9 0D            lda #CR
+00047Fr 2  99 rr rr         sta linebuf,y
+000482r 2  C8               iny
+000483r 2  84 rr            sty len
+000485r 2  20 rr rr         jsr splice
+000488r 2               @done:
+000488r 2  4C rr rr         jmp menu
+00048Br 2               @err:
+00048Br 2  4C rr rr         jmp ed_err
+00048Er 2               
+00048Er 2               ; D n [m]: delete lines n..m (m defaults to n)
+00048Er 2               ed_del:
+00048Er 2  20 rr rr         jsr getnum
+000491r 2  90 48            bcc @err
+000493r 2  20 rr rr         jsr setline
+000496r 2  20 rr rr         jsr getnum              ; VAL keeps n when there is no m
+000499r 2  E6 rr            inc val                 ; m+1
+00049Br 2  D0 02            bne @m1
+00049Dr 2  E6 rr            inc val+1
+00049Fr 2               @m1:
+00049Fr 2  A5 rr            lda val
+0004A1r 2  85 rr            sta argm
+0004A3r 2  A5 rr            lda val+1
+0004A5r 2  85 rr            sta argm+1
+0004A7r 2  A5 rr            lda lineno
+0004A9r 2  85 rr            sta val
+0004ABr 2  A5 rr            lda lineno+1
+0004ADr 2  85 rr            sta val+1
+0004AFr 2  20 rr rr         jsr findline
+0004B2r 2  90 27            bcc @err
+0004B4r 2  A5 rr            lda ptr
+0004B6r 2  85 rr            sta ptr2                ; PTR2 = start
+0004B8r 2  A5 rr            lda ptr+1
+0004BAr 2  85 rr            sta ptr2+1
+0004BCr 2  A5 rr            lda argm
+0004BEr 2  85 rr            sta val
+0004C0r 2  A5 rr            lda argm+1
+0004C2r 2  85 rr            sta val+1
+0004C4r 2  20 rr rr         jsr findline            ; PTR = start of line m+1 (or end of text)
+0004C7r 2  A5 rr            lda ptr
+0004C9r 2  C5 rr            cmp ptr2
+0004CBr 2  A5 rr            lda ptr+1
+0004CDr 2  E5 rr            sbc ptr2+1
+0004CFr 2  90 0A            bcc @err              ; end < start
+0004D1r 2  A9 00            lda #0
+0004D3r 2  85 rr            sta len
+0004D5r 2  20 rr rr         jsr splice
+0004D8r 2  4C rr rr         jmp menu
+0004DBr 2               @err:
+0004DBr 2  4C rr rr         jmp ed_err
+0004DEr 2               
+0004DEr 2               ; L [n [m]]: list lines n..m
+0004DEr 2               ed_list:
+0004DEr 2  A9 01            lda #1
+0004E0r 2  85 rr            sta val
+0004E2r 2  A9 00            lda #0
+0004E4r 2  85 rr            sta val+1
+0004E6r 2  20 rr rr         jsr getnum              ; n (default 1)
+0004E9r 2  20 rr rr         jsr setline
+0004ECr 2  A9 FF            lda #$FF
+0004EEr 2  85 rr            sta val
+0004F0r 2  85 rr            sta val+1
+0004F2r 2  20 rr rr         jsr getnum              ; m (default 65535)
+0004F5r 2  A5 rr            lda val
+0004F7r 2  85 rr            sta argm
+0004F9r 2  A5 rr            lda val+1
+0004FBr 2  85 rr            sta argm+1
+0004FDr 2  A5 rr            lda lineno
+0004FFr 2  85 rr            sta val
+000501r 2  A5 rr            lda lineno+1
+000503r 2  85 rr            sta val+1
+000505r 2  20 rr rr         jsr findline
+000508r 2  90 1C            bcc @done
+00050Ar 2               @loop:
+00050Ar 2  20 rr rr         jsr prlineno
+00050Dr 2  20 rr rr         jsr prline
+000510r 2  E6 rr            inc lineno
+000512r 2  D0 02            bne @chk
+000514r 2  E6 rr            inc lineno+1
+000516r 2               @chk:
+000516r 2  A0 00            ldy #0
+000518r 2  B1 rr            lda (ptr),y
+00051Ar 2  F0 0A            beq @done
+00051Cr 2  A5 rr            lda argm
+00051Er 2  C5 rr            cmp lineno
+000520r 2  A5 rr            lda argm+1
+000522r 2  E5 rr            sbc lineno+1
+000524r 2  B0 E4            bcs @loop
+000526r 2               @done:
+000526r 2  4C rr rr         jmp menu
+000529r 2               
+000529r 2               ; N: clear the source
+000529r 2               ed_new:
+000529r 2  20 rr rr         jsr clearsrc
+00052Cr 2  4C rr rr         jmp menu
+00052Fr 2               
+00052Fr 2               .if OPT_SYMLIST
+00052Fr 2               ; T: list the symbol table (from the last assembly): name and hex value
+00052Fr 2               ed_syms:
+00052Fr 2  A9 rr            lda #<symtab
+000531r 2  85 rr            sta ptr
+000533r 2  A9 rr            lda #>symtab
+000535r 2  85 rr            sta ptr+1
+000537r 2               @loop:
+000537r 2  A0 00            ldy #0
+000539r 2  B1 rr            lda (ptr),y
+00053Br 2  F0 30            beq @done
+00053Dr 2               @name:
+00053Dr 2  B1 rr            lda (ptr),y
+00053Fr 2  D0 02            bne @ch
+000541r 2  A9 20            lda #' '
+000543r 2               @ch:
+000543r 2  20 rr rr         jsr putc
+000546r 2  C8               iny
+000547r 2  C0 08            cpy #8
+000549r 2  D0 F2            bne @name
+00054Br 2  A9 20            lda #' '
+00054Dr 2  20 rr rr         jsr putc
+000550r 2  A0 09            ldy #9                  ; value, high byte first
+000552r 2  B1 rr            lda (ptr),y
+000554r 2  20 rr rr         jsr prhex
+000557r 2  88               dey
+000558r 2  B1 rr            lda (ptr),y
+00055Ar 2  20 rr rr         jsr prhex
+00055Dr 2  20 rr rr         jsr crlf
+000560r 2  18               clc
+000561r 2  A5 rr            lda ptr
+000563r 2  69 0B            adc #SYMSIZE
+000565r 2  85 rr            sta ptr
+000567r 2  90 CE            bcc @loop
+000569r 2  E6 rr            inc ptr+1
+00056Br 2  D0 CA            bne @loop
+00056Dr 2               @done:
+00056Dr 2  4C rr rr         jmp menu
+000570r 2               
+000570r 2               .endif
+000570r 2               
+000570r 2               ; ---- helpers -------------------------------------------------------------
+000570r 2               
+000570r 2               ; getnum: parse an optional decimal number at CUR (spaces skipped).
+000570r 2               ; C=1 and VAL on success (VAL is untouched otherwise).
+000570r 2               getnum:
+000570r 2  20 rr rr         jsr skipsp
+000573r 2  C9 30            cmp #'0'
+000575r 2  90 0D            bcc @no
+000577r 2  C9 3A            cmp #'9'+1
+000579r 2  B0 09            bcs @no
+00057Br 2  A9 0A            lda #10
+00057Dr 2  85 rr            sta radix
+00057Fr 2  20 rr rr         jsr parsenum
+000582r 2  38               sec
+000583r 2  60               rts
+000584r 2               @no:
+000584r 2  18               clc
+000585r 2  60               rts
+000586r 2               
+000586r 2               ; lineend: C=1 if the line just read is a lone '.' or was ended with ESC
+000586r 2               lineend:
+000586r 2  A5 rr            lda escf
+000588r 2  D0 0C            bne @yes
+00058Ar 2  AD rr rr         lda linebuf
+00058Dr 2  C9 2E            cmp #'.'
+00058Fr 2  D0 07            bne @no
+000591r 2  AD rr rr         lda linebuf+1
+000594r 2  D0 02            bne @no
+000596r 2               @yes:
+000596r 2  38               sec
+000597r 2  60               rts
+000598r 2               @no:
+000598r 2  18               clc
+000599r 2  60               rts
+00059Ar 2               
+00059Ar 2               ; inputmode: read lines and insert them at PTR, numbering from LINENO.
+00059Ar 2               ; A line holding just '.' (or ESC) ends it; empty lines are inserted.
+00059Ar 2               inputmode:
+00059Ar 2  20 rr rr         jsr prlineno
+00059Dr 2  20 rr rr         jsr getline
+0005A0r 2  20 rr rr         jsr lineend
+0005A3r 2  B0 13            bcs @done
+0005A5r 2  A9 0D            lda #CR
+0005A7r 2  99 rr rr         sta linebuf,y
+0005AAr 2  C8               iny
+0005ABr 2  84 rr            sty len
+0005ADr 2  20 rr rr         jsr insline
+0005B0r 2  E6 rr            inc lineno
+0005B2r 2  D0 E6            bne inputmode
+0005B4r 2  E6 rr            inc lineno+1
+0005B6r 2  D0 E2            bne inputmode
+0005B8r 2               @done:
+0005B8r 2  60               rts
+0005B9r 2               
+0005B9r 2               ; skipline: advance PTR past the CR ending the line at PTR
+0005B9r 2               skipline:
+0005B9r 2  A0 00            ldy #0
+0005BBr 2               @loop:
+0005BBr 2  B1 rr            lda (ptr),y
+0005BDr 2  C8               iny
+0005BEr 2  C9 0D            cmp #CR
+0005C0r 2  D0 F9            bne @loop
+0005C2r 2  18               clc
+0005C3r 2  98               tya
+0005C4r 2  65 rr            adc ptr
+0005C6r 2  85 rr            sta ptr
+0005C8r 2  90 02            bcc @done
+0005CAr 2  E6 rr            inc ptr+1
+0005CCr 2               @done:
+0005CCr 2  60               rts
+0005CDr 2               
+0005CDr 2               ; prline: print the line at PTR (TABs shown as spaces) and a newline,
+0005CDr 2               ; advance PTR to the next line
+0005CDr 2               prline:
+0005CDr 2  A0 00            ldy #0
+0005CFr 2  84 rr            sty t0                  ; display column
+0005D1r 2               @loop:
+0005D1r 2  B1 rr            lda (ptr),y
+0005D3r 2  C9 0D            cmp #CR
+0005D5r 2  F0 1C            beq @end
+0005D7r 2  C9 09            cmp #9
+0005D9r 2  F0 08            beq @tab
+0005DBr 2  20 rr rr         jsr putc
+0005DEr 2  E6 rr            inc t0
+0005E0r 2  C8               iny
+0005E1r 2  D0 EE            bne @loop
+0005E3r 2               @tab:
+0005E3r 2  A9 20            lda #' '
+0005E5r 2  20 rr rr         jsr putc
+0005E8r 2  E6 rr            inc t0
+0005EAr 2  A5 rr            lda t0
+0005ECr 2  29 07            and #7
+0005EEr 2  D0 F3            bne @tab
+0005F0r 2  C8               iny
+0005F1r 2  D0 DE            bne @loop
+0005F3r 2               @end:
+0005F3r 2  20 rr rr         jsr crlf
+0005F6r 2  4C rr rr         jmp skipline
+0005F9r 2               
+0005F9r 2               ; findline: VAL = line number (1 based).  PTR = start of that line.
+0005F9r 2               ; C=1 if it exists, else C=0 and PTR = end of text (VAL = N - lines).
+0005F9r 2               findline:
+0005F9r 2  A9 rr            lda #<srcbuf
+0005FBr 2  85 rr            sta ptr
+0005FDr 2  A9 rr            lda #>srcbuf
+0005FFr 2  85 rr            sta ptr+1
+000601r 2               @loop:
+000601r 2  A0 00            ldy #0
+000603r 2  B1 rr            lda (ptr),y
+000605r 2  F0 19            beq @none
+000607r 2  38               sec
+000608r 2  A5 rr            lda val
+00060Ar 2  E9 01            sbc #1
+00060Cr 2  85 rr            sta val
+00060Er 2  A5 rr            lda val+1
+000610r 2  E9 00            sbc #0
+000612r 2  85 rr            sta val+1
+000614r 2  05 rr            ora val
+000616r 2  F0 06            beq @found
+000618r 2  20 rr rr         jsr skipline
+00061Br 2  4C rr rr         jmp @loop
+00061Er 2               @found:
+00061Er 2  38               sec
+00061Fr 2  60               rts
+000620r 2               @none:
+000620r 2  18               clc
+000621r 2  60               rts
+000622r 2               
+000622r 2               ; insline: insert the text in LINEBUF (LEN bytes incl. CR) at PTR
+000622r 2               insline:
+000622r 2  A5 rr            lda ptr
+000624r 2  85 rr            sta ptr2
+000626r 2  A5 rr            lda ptr+1
+000628r 2  85 rr            sta ptr2+1
+00062Ar 2               
+00062Ar 2               ; splice: replace the text PTR2 (start) .. PTR (end) by the LEN bytes in
+00062Ar 2               ; LINEBUF (LEN = 0 deletes).  Afterwards PTR2 = PTR = end of the new text.
+00062Ar 2               splice:
+00062Ar 2  18               clc
+00062Br 2  A5 rr            lda ptr2                ; DA = where the tail will start
+00062Dr 2  65 rr            adc len
+00062Fr 2  85 rr            sta da
+000631r 2  A5 rr            lda ptr2+1
+000633r 2  69 00            adc #0
+000635r 2  85 rr            sta da+1
+000637r 2  A5 rr            lda ptr                 ; SA = where it starts now
+000639r 2  85 rr            sta sa
+00063Br 2  A5 rr            lda ptr+1
+00063Dr 2  85 rr            sta sa+1
+00063Fr 2  38               sec                     ; DL = DA - SA
+000640r 2  A5 rr            lda da
+000642r 2  E5 rr            sbc sa
+000644r 2  85 rr            sta dl
+000646r 2  A5 rr            lda da+1
+000648r 2  E5 rr            sbc sa+1
+00064Ar 2  85 rr            sta dl+1
+00064Cr 2  90 58            bcc @shrink
+00064Er 2  05 rr            ora dl
+000650r 2  F0 73            beq @text               ; same size
+000652r 2  18               clc                     ; grow: move the tail up, last byte first
+000653r 2  A5 rr            lda srcend
+000655r 2  65 rr            adc dl
+000657r 2  85 rr            sta da
+000659r 2  A5 rr            lda srcend+1
+00065Br 2  65 rr            adc dl+1
+00065Dr 2  85 rr            sta da+1
+00065Fr 2  A9 rr            lda #<__RAMTOP__
+000661r 2  C5 rr            cmp da
+000663r 2  A9 rr            lda #>__RAMTOP__
+000665r 2  E5 rr            sbc da+1
+000667r 2  90 7C            bcc @full
+000669r 2  A5 rr            lda srcend
+00066Br 2  85 rr            sta sa
+00066Dr 2  A5 rr            lda srcend+1
+00066Fr 2  85 rr            sta sa+1
+000671r 2  A0 00            ldy #0
+000673r 2               @up:
+000673r 2  B1 rr            lda (sa),y
+000675r 2  91 rr            sta (da),y
+000677r 2  A5 rr            lda sa
+000679r 2  C5 rr            cmp ptr
+00067Br 2  D0 06            bne @dec
+00067Dr 2  A5 rr            lda sa+1
+00067Fr 2  C5 rr            cmp ptr+1
+000681r 2  F0 13            beq @upend
+000683r 2               @dec:
+000683r 2  A5 rr            lda sa
+000685r 2  D0 02            bne @d1
+000687r 2  C6 rr            dec sa+1
+000689r 2               @d1:
+000689r 2  C6 rr            dec sa
+00068Br 2  A5 rr            lda da
+00068Dr 2  D0 02            bne @d2
+00068Fr 2  C6 rr            dec da+1
+000691r 2               @d2:
+000691r 2  C6 rr            dec da
+000693r 2  4C rr rr         jmp @up
+000696r 2               @upend:
+000696r 2  18               clc
+000697r 2  A5 rr            lda srcend
+000699r 2  65 rr            adc dl
+00069Br 2  85 rr            sta srcend
+00069Dr 2  A5 rr            lda srcend+1
+00069Fr 2  65 rr            adc dl+1
+0006A1r 2  85 rr            sta srcend+1
+0006A3r 2  4C rr rr         jmp @text
+0006A6r 2               @shrink:                    ; move the tail down, first byte first
+0006A6r 2  A0 00            ldy #0
+0006A8r 2               @down:
+0006A8r 2  B1 rr            lda (sa),y
+0006AAr 2  91 rr            sta (da),y
+0006ACr 2  F0 0F            beq @downend
+0006AEr 2  E6 rr            inc sa
+0006B0r 2  D0 02            bne @s1
+0006B2r 2  E6 rr            inc sa+1
+0006B4r 2               @s1:
+0006B4r 2  E6 rr            inc da
+0006B6r 2  D0 F0            bne @down
+0006B8r 2  E6 rr            inc da+1
+0006BAr 2  4C rr rr         jmp @down
+0006BDr 2               @downend:
+0006BDr 2  A5 rr            lda da
+0006BFr 2  85 rr            sta srcend
+0006C1r 2  A5 rr            lda da+1
+0006C3r 2  85 rr            sta srcend+1
+0006C5r 2               @text:
+0006C5r 2  A0 00            ldy #0
+0006C7r 2               @copy:
+0006C7r 2  C4 rr            cpy len
+0006C9r 2  F0 08            beq @done
+0006CBr 2  B9 rr rr         lda linebuf,y
+0006CEr 2  91 rr            sta (ptr2),y
+0006D0r 2  C8               iny
+0006D1r 2  D0 F4            bne @copy
+0006D3r 2               @done:
+0006D3r 2  18               clc
+0006D4r 2  A5 rr            lda ptr2
+0006D6r 2  65 rr            adc len
+0006D8r 2  85 rr            sta ptr2
+0006DAr 2  85 rr            sta ptr
+0006DCr 2  A5 rr            lda ptr2+1
+0006DEr 2  69 00            adc #0
+0006E0r 2  85 rr            sta ptr2+1
+0006E2r 2  85 rr            sta ptr+1
+0006E4r 2  60               rts
+0006E5r 2               @full:
+0006E5r 2  4C rr rr         jmp err_full
+0006E8r 2               
+0006E8r 1                       .include "symtab.inc"
+0006E8r 2               ; ---------------------------------------------------------------------------
+0006E8r 2               ; symtab.inc -- symbol table.  Entry: 8 name bytes, value lo/hi, flag
+0006E8r 2               ; (flag <> 0 once the symbol has been defined in the current pass).
+0006E8r 2               ; ---------------------------------------------------------------------------
+0006E8r 2               
+0006E8r 2               ; symfind: look up TOK.  C=1 and PTR -> entry if found; otherwise C=0 and
+0006E8r 2               ; PTR -> the end marker (a zero first name byte)
+0006E8r 2               symfind:
+0006E8r 2  A9 rr            lda #<symtab
+0006EAr 2  85 rr            sta ptr
+0006ECr 2  A9 rr            lda #>symtab
+0006EEr 2  85 rr            sta ptr+1
+0006F0r 2               @next:
+0006F0r 2  A0 00            ldy #0
+0006F2r 2  B1 rr            lda (ptr),y
+0006F4r 2  F0 1B            beq @none
+0006F6r 2  A0 07            ldy #7
+0006F8r 2               @c:
+0006F8r 2  B9 rr rr         lda tok,y
+0006FBr 2  D1 rr            cmp (ptr),y
+0006FDr 2  D0 05            bne @adv
+0006FFr 2  88               dey
+000700r 2  10 F6            bpl @c
+000702r 2  38               sec
+000703r 2  60               rts
+000704r 2               @adv:
+000704r 2  18               clc
+000705r 2  A5 rr            lda ptr
+000707r 2  69 0B            adc #SYMSIZE
+000709r 2  85 rr            sta ptr
+00070Br 2  90 E3            bcc @next
+00070Dr 2  E6 rr            inc ptr+1
+00070Fr 2  D0 DF            bne @next
+000711r 2               @none:
+000711r 2  18               clc
+000712r 2  60               rts
+000713r 2               
+000713r 2               ; symadd: append TOK at PTR (the end marker position); PTR -> new entry
+000713r 2               symadd:
+000713r 2  A5 rr            lda ptr+1
+000715r 2  C9 rr            cmp #>SYMLIM
+000717r 2  90 08            bcc @ok
+000719r 2  D0 1C            bne @full
+00071Br 2  A5 rr            lda ptr
+00071Dr 2  C9 rr            cmp #<SYMLIM
+00071Fr 2  B0 16            bcs @full
+000721r 2               @ok:
+000721r 2  A0 07            ldy #7
+000723r 2               @c:
+000723r 2  B9 rr rr         lda tok,y
+000726r 2  91 rr            sta (ptr),y
+000728r 2  88               dey
+000729r 2  10 F8            bpl @c
+00072Br 2  A9 00            lda #0                  ; value, flag and the next end marker
+00072Dr 2  A0 08            ldy #8
+00072Fr 2               @z:
+00072Fr 2  91 rr            sta (ptr),y
+000731r 2  C8               iny
+000732r 2  C0 0C            cpy #SYMSIZE+1
+000734r 2  D0 F9            bne @z
+000736r 2  60               rts
+000737r 2               @full:
+000737r 2  4C rr rr         jmp err_full
+00073Ar 2               
+00073Ar 2               ; symdef: define TOK with value VAL.  PTR -> entry on return.
+00073Ar 2               symdef:
+00073Ar 2  20 rr rr         jsr symfind
+00073Dr 2  B0 03            bcs @have
+00073Fr 2  20 rr rr         jsr symadd
+000742r 2               @have:
+000742r 2  A0 0A            ldy #10
+000744r 2  B1 rr            lda (ptr),y
+000746r 2  D0 10            bne @dup
+000748r 2  A9 01            lda #1
+00074Ar 2  91 rr            sta (ptr),y
+00074Cr 2  A0 08            ldy #8
+00074Er 2  A5 rr            lda val
+000750r 2  91 rr            sta (ptr),y
+000752r 2  C8               iny
+000753r 2  A5 rr            lda val+1
+000755r 2  91 rr            sta (ptr),y
+000757r 2  60               rts
+000758r 2               @dup:
+000758r 2  20 rr rr         jsr fail
+00075Br 2  44 55 50 00      .byte "DUP",0
+00075Fr 2               
+00075Fr 2               ; symval: VAL = value of TOK, sets FWD when not yet defined at this point
+00075Fr 2               symval:
+00075Fr 2  20 rr rr         jsr symfind
+000762r 2  90 16            bcc @undef
+000764r 2  A0 0A            ldy #10
+000766r 2  B1 rr            lda (ptr),y
+000768r 2  D0 04            bne @def
+00076Ar 2  A9 01            lda #1
+00076Cr 2  85 rr            sta fwd
+00076Er 2               @def:
+00076Er 2  A0 08            ldy #8
+000770r 2  B1 rr            lda (ptr),y
+000772r 2  85 rr            sta val
+000774r 2  C8               iny
+000775r 2  B1 rr            lda (ptr),y
+000777r 2  85 rr            sta val+1
+000779r 2  60               rts
+00077Ar 2               @undef:
+00077Ar 2  A5 rr            lda pass
+00077Cr 2  C9 02            cmp #2
+00077Er 2  F0 0B            beq @err
+000780r 2  A9 01            lda #1
+000782r 2  85 rr            sta fwd
+000784r 2  A9 00            lda #0
+000786r 2  85 rr            sta val
+000788r 2  85 rr            sta val+1
+00078Ar 2  60               rts
+00078Br 2               @err:
+00078Br 2  20 rr rr         jsr fail
+00078Er 2  55 44 46 00      .byte "UDF",0
+000792r 2               
+000792r 2               ; clrflags: mark all symbols "not yet defined" (start of pass 2)
+000792r 2               clrflags:
+000792r 2  A9 rr            lda #<symtab
+000794r 2  85 rr            sta ptr
+000796r 2  A9 rr            lda #>symtab
+000798r 2  85 rr            sta ptr+1
+00079Ar 2               @loop:
+00079Ar 2  A0 00            ldy #0
+00079Cr 2  B1 rr            lda (ptr),y
+00079Er 2  F0 13            beq @done
+0007A0r 2  A0 0A            ldy #10
+0007A2r 2  A9 00            lda #0
+0007A4r 2  91 rr            sta (ptr),y
+0007A6r 2  18               clc
+0007A7r 2  A5 rr            lda ptr
+0007A9r 2  69 0B            adc #SYMSIZE
+0007ABr 2  85 rr            sta ptr
+0007ADr 2  90 EB            bcc @loop
+0007AFr 2  E6 rr            inc ptr+1
+0007B1r 2  D0 E7            bne @loop
+0007B3r 2               @done:
+0007B3r 2  60               rts
+0007B4r 2               
+0007B4r 1                       .include "expr.inc"
+0007B4r 2               ; ---------------------------------------------------------------------------
+0007B4r 2               ; expr.inc -- lexing helpers and expression evaluator
+0007B4r 2               ; Expressions are evaluated strictly left to right:  + - & | ^
+0007B4r 2               ; Terms: decimal, $hex, %binary, 'c', symbol, *  (current PC)
+0007B4r 2               ; Prefix operators (bind to the next term): <  >  -
+0007B4r 2               ; ---------------------------------------------------------------------------
+0007B4r 2               
+0007B4r 2               peek:
+0007B4r 2  A6 rr            ldx cur
+0007B6r 2  BD rr rr         lda linebuf,x
+0007B9r 2  60               rts
+0007BAr 2               
+0007BAr 2               ; skipsp: skip blanks, return next char in A (not consumed)
+0007BAr 2               skipsp:
+0007BAr 2  A6 rr            ldx cur
+0007BCr 2               @loop:
+0007BCr 2  BD rr rr         lda linebuf,x
+0007BFr 2  C9 20            cmp #' '
+0007C1r 2  F0 04            beq @skip
+0007C3r 2  C9 09            cmp #9
+0007C5r 2  D0 03            bne @done
+0007C7r 2               @skip:
+0007C7r 2  E8               inx
+0007C8r 2  D0 F2            bne @loop
+0007CAr 2               @done:
+0007CAr 2  86 rr            stx cur
+0007CCr 2  60               rts
+0007CDr 2               
+0007CDr 2               ; isalpha: C=1 if A is A-Z or _        isident: also digits
+0007CDr 2               isalpha:
+0007CDr 2  C9 5F            cmp #'_'
+0007CFr 2  F0 0A            beq @yes
+0007D1r 2  C9 41            cmp #'A'
+0007D3r 2  90 04            bcc @no
+0007D5r 2  C9 5B            cmp #'Z'+1
+0007D7r 2  90 02            bcc @yes
+0007D9r 2               @no:
+0007D9r 2  18               clc
+0007DAr 2  60               rts
+0007DBr 2               @yes:
+0007DBr 2  38               sec
+0007DCr 2  60               rts
+0007DDr 2               
+0007DDr 2               isident:
+0007DDr 2  C9 30            cmp #'0'
+0007DFr 2  90 07            bcc @no
+0007E1r 2  C9 3A            cmp #'9'+1
+0007E3r 2  90 05            bcc @yes
+0007E5r 2  4C rr rr         jmp isalpha
+0007E8r 2               @no:
+0007E8r 2  18               clc
+0007E9r 2  60               rts
+0007EAr 2               @yes:
+0007EAr 2  38               sec
+0007EBr 2  60               rts
+0007ECr 2               
+0007ECr 2               ; getword: read identifier at CUR into TOK (8 chars, zero padded).
+0007ECr 2               ; Returns A = length (Z set if none; first char must not be a digit).
+0007ECr 2               getword:
+0007ECr 2  A9 00            lda #0
+0007EEr 2  A0 07            ldy #7
+0007F0r 2               @clr:
+0007F0r 2  99 rr rr         sta tok,y
+0007F3r 2  88               dey
+0007F4r 2  10 FA            bpl @clr
+0007F6r 2  A6 rr            ldx cur
+0007F8r 2  C8               iny                     ; Y = 0
+0007F9r 2  BD rr rr         lda linebuf,x
+0007FCr 2  20 rr rr         jsr isalpha
+0007FFr 2  90 13            bcc @out
+000801r 2               @loop:
+000801r 2  BD rr rr         lda linebuf,x
+000804r 2  20 rr rr         jsr isident
+000807r 2  90 0B            bcc @out
+000809r 2  C0 08            cpy #8
+00080Br 2  B0 03            bcs @skip
+00080Dr 2  99 rr rr         sta tok,y
+000810r 2               @skip:
+000810r 2  C8               iny
+000811r 2  E8               inx
+000812r 2  D0 ED            bne @loop
+000814r 2               @out:
+000814r 2  86 rr            stx cur
+000816r 2  98               tya
+000817r 2  60               rts
+000818r 2               
+000818r 2               ; getdigit: A = char -> C=1 and A = value if a digit of base RADIX
+000818r 2               getdigit:
+000818r 2  C9 30            cmp #'0'
+00081Ar 2  90 17            bcc @no
+00081Cr 2  C9 3A            cmp #'9'+1
+00081Er 2  90 0D            bcc @num
+000820r 2  C9 41            cmp #'A'
+000822r 2  90 0F            bcc @no
+000824r 2  C9 47            cmp #'F'+1
+000826r 2  B0 0B            bcs @no
+000828r 2  E9 36            sbc #'A'-11             ; carry is clear here
+00082Ar 2  4C rr rr         jmp @chk
+00082Dr 2               @num:
+00082Dr 2  E9 2F            sbc #'0'-1              ; carry is clear here
+00082Fr 2               @chk:
+00082Fr 2  C5 rr            cmp radix
+000831r 2  90 02            bcc @yes
+000833r 2               @no:
+000833r 2  18               clc
+000834r 2  60               rts
+000835r 2               @yes:
+000835r 2  38               sec
+000836r 2  60               rts
+000837r 2               
+000837r 2               ; muladd: VAL = VAL * RADIX + A
+000837r 2               muladd:
+000837r 2  48               pha
+000838r 2  A5 rr            lda val
+00083Ar 2  85 rr            sta t0
+00083Cr 2  A5 rr            lda val+1
+00083Er 2  85 rr            sta t1
+000840r 2  A9 00            lda #0
+000842r 2  85 rr            sta val
+000844r 2  85 rr            sta val+1
+000846r 2  A6 rr            ldx radix
+000848r 2               @loop:
+000848r 2  18               clc
+000849r 2  A5 rr            lda val
+00084Br 2  65 rr            adc t0
+00084Dr 2  85 rr            sta val
+00084Fr 2  A5 rr            lda val+1
+000851r 2  65 rr            adc t1
+000853r 2  85 rr            sta val+1
+000855r 2  CA               dex
+000856r 2  D0 F0            bne @loop
+000858r 2  68               pla
+000859r 2  18               clc
+00085Ar 2  65 rr            adc val
+00085Cr 2  85 rr            sta val
+00085Er 2  90 02            bcc @done
+000860r 2  E6 rr            inc val+1
+000862r 2               @done:
+000862r 2  60               rts
+000863r 2               
+000863r 2               ; parsenum: parse digits of base RADIX at CUR into VAL (at least one)
+000863r 2               parsenum:
+000863r 2  A9 00            lda #0
+000865r 2  85 rr            sta val
+000867r 2  85 rr            sta val+1
+000869r 2  85 rr            sta cnt
+00086Br 2               @loop:
+00086Br 2  20 rr rr         jsr peek
+00086Er 2  20 rr rr         jsr getdigit
+000871r 2  90 0A            bcc @end
+000873r 2  20 rr rr         jsr muladd
+000876r 2  E6 rr            inc cur
+000878r 2  E6 rr            inc cnt
+00087Ar 2  4C rr rr         jmp @loop
+00087Dr 2               @end:
+00087Dr 2  A5 rr            lda cnt
+00087Fr 2  F0 01            beq syntax
+000881r 2  60               rts
+000882r 2               
+000882r 2               syntax:
+000882r 2  20 rr rr         jsr fail
+000885r 2  53 4E 00         .byte "SN",0
+000888r 2               
+000888r 2               ; term: parse one term into VAL
+000888r 2               term:
+000888r 2  20 rr rr         jsr skipsp
+00088Br 2  C9 3C            cmp #'<'
+00088Dr 2  D0 0A            bne @t1
+00088Fr 2  E6 rr            inc cur
+000891r 2  20 rr rr         jsr term
+000894r 2  A9 00            lda #0
+000896r 2  85 rr            sta val+1
+000898r 2  60               rts
+000899r 2               @t1:
+000899r 2  C9 3E            cmp #'>'
+00089Br 2  D0 0E            bne @t2
+00089Dr 2  E6 rr            inc cur
+00089Fr 2  20 rr rr         jsr term
+0008A2r 2  A5 rr            lda val+1
+0008A4r 2  85 rr            sta val
+0008A6r 2  A9 00            lda #0
+0008A8r 2  85 rr            sta val+1
+0008AAr 2  60               rts
+0008ABr 2               @t2:
+0008ABr 2  C9 2D            cmp #'-'
+0008ADr 2  D0 13            bne @t3
+0008AFr 2  E6 rr            inc cur
+0008B1r 2  20 rr rr         jsr term
+0008B4r 2  38               sec
+0008B5r 2  A9 00            lda #0
+0008B7r 2  E5 rr            sbc val
+0008B9r 2  85 rr            sta val
+0008BBr 2  A9 00            lda #0
+0008BDr 2  E5 rr            sbc val+1
+0008BFr 2  85 rr            sta val+1
+0008C1r 2  60               rts
+0008C2r 2               @t3:
+0008C2r 2  C9 2A            cmp #'*'
+0008C4r 2  D0 0B            bne @t4
+0008C6r 2  E6 rr            inc cur
+0008C8r 2  A5 rr            lda pc
+0008CAr 2  85 rr            sta val
+0008CCr 2  A5 rr            lda pc+1
+0008CEr 2  85 rr            sta val+1
+0008D0r 2  60               rts
+0008D1r 2               @t4:
+0008D1r 2  C9 24            cmp #'$'
+0008D3r 2  D0 06            bne @t5
+0008D5r 2  E6 rr            inc cur
+0008D7r 2  A9 10            lda #16
+0008D9r 2  D0 27            bne @num
+0008DBr 2               @t5:
+0008DBr 2               .if OPT_BINARY
+0008DBr 2                   cmp #'%'
+0008DBr 2                   bne @t6
+0008DBr 2                   inc cur
+0008DBr 2                   lda #2
+0008DBr 2                   bne @num
+0008DBr 2               .endif
+0008DBr 2               @t6:
+0008DBr 2  C9 27            cmp #$27                ; single quote
+0008DDr 2  D0 19            bne @t7
+0008DFr 2  E6 rr            inc cur
+0008E1r 2  20 rr rr         jsr peek
+0008E4r 2  F0 9C            beq syntax
+0008E6r 2  85 rr            sta val
+0008E8r 2  A9 00            lda #0
+0008EAr 2  85 rr            sta val+1
+0008ECr 2  E6 rr            inc cur
+0008EEr 2  20 rr rr         jsr peek
+0008F1r 2  C9 27            cmp #$27
+0008F3r 2  D0 02            bne @ret
+0008F5r 2  E6 rr            inc cur
+0008F7r 2               @ret:
+0008F7r 2  60               rts
+0008F8r 2               @t7:
+0008F8r 2  C9 30            cmp #'0'
+0008FAr 2  90 0B            bcc @t8
+0008FCr 2  C9 3A            cmp #'9'+1
+0008FEr 2  B0 07            bcs @t8
+000900r 2  A9 0A            lda #10
+000902r 2               @num:
+000902r 2  85 rr            sta radix
+000904r 2  4C rr rr         jmp parsenum
+000907r 2               @t8:
+000907r 2  20 rr rr         jsr isalpha
+00090Ar 2  B0 03            bcs @sym
+00090Cr 2  4C rr rr         jmp syntax
+00090Fr 2               @sym:
+00090Fr 2  20 rr rr         jsr getword
+000912r 2  4C rr rr         jmp symval
+000915r 2               
+000915r 2               ; eval: evaluate an expression at CUR into VAL; FWD set if it used a
+000915r 2               ; symbol that is not defined yet
+000915r 2               eval:
+000915r 2  A9 00            lda #0
+000917r 2  85 rr            sta fwd
+000919r 2  20 rr rr         jsr term
+00091Cr 2               @loop:
+00091Cr 2  20 rr rr         jsr skipsp
+00091Fr 2  C9 2B            cmp #'+'
+000921r 2  F0 05            beq @op
+000923r 2  C9 2D            cmp #'-'
+000925r 2  F0 01            beq @op
+000927r 2               .if OPT_LOGIC
+000927r 2                   cmp #'&'
+000927r 2                   beq @op
+000927r 2                   cmp #'|'
+000927r 2                   beq @op
+000927r 2                   cmp #'^'
+000927r 2                   beq @op
+000927r 2               .endif
+000927r 2  60               rts
+000928r 2               @op:
+000928r 2  85 rr            sta opchr
+00092Ar 2  E6 rr            inc cur
+00092Cr 2  A5 rr            lda val
+00092Er 2  85 rr            sta lhs
+000930r 2  A5 rr            lda val+1
+000932r 2  85 rr            sta lhs+1
+000934r 2  20 rr rr         jsr term
+000937r 2  A5 rr            lda opchr
+000939r 2  C9 2B            cmp #'+'
+00093Br 2  D0 10            bne @n1
+00093Dr 2  18               clc
+00093Er 2  A5 rr            lda lhs
+000940r 2  65 rr            adc val
+000942r 2  85 rr            sta val
+000944r 2  A5 rr            lda lhs+1
+000946r 2  65 rr            adc val+1
+000948r 2  85 rr            sta val+1
+00094Ar 2  4C rr rr         jmp @loop
+00094Dr 2               @n1:
+00094Dr 2               .if OPT_LOGIC
+00094Dr 2                   cmp #'-'
+00094Dr 2                   bne @n2
+00094Dr 2               .endif
+00094Dr 2  38               sec
+00094Er 2  A5 rr            lda lhs
+000950r 2  E5 rr            sbc val
+000952r 2  85 rr            sta val
+000954r 2  A5 rr            lda lhs+1
+000956r 2  E5 rr            sbc val+1
+000958r 2  85 rr            sta val+1
+00095Ar 2  4C rr rr         jmp @loop
+00095Dr 2               .if OPT_LOGIC
+00095Dr 2               @n2:
+00095Dr 2                   cmp #'&'
+00095Dr 2                   bne @n3
+00095Dr 2                   lda lhs
+00095Dr 2                   and val
+00095Dr 2                   sta val
+00095Dr 2                   lda lhs+1
+00095Dr 2                   and val+1
+00095Dr 2                   sta val+1
+00095Dr 2                   jmp @loop
+00095Dr 2               @n3:
+00095Dr 2                   cmp #'|'
+00095Dr 2                   bne @n4
+00095Dr 2                   lda lhs
+00095Dr 2                   ora val
+00095Dr 2                   sta val
+00095Dr 2                   lda lhs+1
+00095Dr 2                   ora val+1
+00095Dr 2                   sta val+1
+00095Dr 2                   jmp @loop
+00095Dr 2               @n4:
+00095Dr 2                   lda lhs
+00095Dr 2                   eor val
+00095Dr 2                   sta val
+00095Dr 2                   lda lhs+1
+00095Dr 2                   eor val+1
+00095Dr 2                   sta val+1
+00095Dr 2                   jmp @loop
+00095Dr 2               .endif
+00095Dr 2               
+00095Dr 1                       .include "asm.inc"
+00095Dr 2               ; ---------------------------------------------------------------------------
+00095Dr 2               ; asm.inc -- two pass assembler core
+00095Dr 2               ; ---------------------------------------------------------------------------
+00095Dr 2               
+00095Dr 2               ; dopass: run one pass over the whole source
+00095Dr 2               dopass:
+00095Dr 2  A9 00            lda #<DEFAULT_PC
+00095Fr 2  85 rr            sta pc
+000961r 2  85 rr            sta runaddr
+000963r 2  A9 03            lda #>DEFAULT_PC
+000965r 2  85 rr            sta pc+1
+000967r 2  85 rr            sta runaddr+1
+000969r 2  A9 00            lda #0
+00096Br 2  85 rr            sta orgseen
+00096Dr 2  85 rr            sta endflag
+00096Fr 2  85 rr            sta lineno
+000971r 2  85 rr            sta lineno+1
+000973r 2  85 rr            sta cpu                 ; each pass starts as plain 6502
+000975r 2  A9 rr            lda #<srcbuf
+000977r 2  85 rr            sta asp
+000979r 2  A9 rr            lda #>srcbuf
+00097Br 2  85 rr            sta asp+1
+00097Dr 2               @loop:
+00097Dr 2  A5 rr            lda endflag
+00097Fr 2  D0 15            bne @done
+000981r 2  A0 00            ldy #0
+000983r 2  B1 rr            lda (asp),y
+000985r 2  F0 0F            beq @done
+000987r 2  20 rr rr         jsr fetchline
+00098Ar 2  E6 rr            inc lineno
+00098Cr 2  D0 02            bne @asm
+00098Er 2  E6 rr            inc lineno+1
+000990r 2               @asm:
+000990r 2  20 rr rr         jsr asmline
+000993r 2  4C rr rr         jmp @loop
+000996r 2               @done:
+000996r 2  60               rts
+000997r 2               
+000997r 2               ; fetchline: copy next source line to LINEBUF (zero terminated)
+000997r 2               fetchline:
+000997r 2  A0 00            ldy #0
+000999r 2  A2 00            ldx #0
+00099Br 2               @loop:
+00099Br 2  B1 rr            lda (asp),y
+00099Dr 2  C8               iny
+00099Er 2  C9 0D            cmp #CR
+0009A0r 2  F0 0A            beq @end
+0009A2r 2  E0 4E            cpx #LINEMAX
+0009A4r 2  B0 F5            bcs @loop
+0009A6r 2  9D rr rr         sta linebuf,x
+0009A9r 2  E8               inx
+0009AAr 2  D0 EF            bne @loop
+0009ACr 2               @end:
+0009ACr 2  A9 00            lda #0
+0009AEr 2  9D rr rr         sta linebuf,x
+0009B1r 2  18               clc
+0009B2r 2  98               tya
+0009B3r 2  65 rr            adc asp
+0009B5r 2  85 rr            sta asp
+0009B7r 2  90 02            bcc @done
+0009B9r 2  E6 rr            inc asp+1
+0009BBr 2               @done:
+0009BBr 2  60               rts
+0009BCr 2               
+0009BCr 2               ; asmline: assemble the line in LINEBUF
+0009BCr 2               asmline:
+0009BCr 2  A9 00            lda #0
+0009BEr 2  85 rr            sta cur
+0009C0r 2  85 rr            sta lblp+1
+0009C2r 2  AD rr rr         lda linebuf
+0009C5r 2  F0 2B            beq @rts
+0009C7r 2  C9 3B            cmp #';'
+0009C9r 2  F0 27            beq @rts
+0009CBr 2               .if OPT_STARORG
+0009CBr 2                   cmp #'*'
+0009CBr 2                   beq @stmt
+0009CBr 2               .endif
+0009CBr 2  C9 21            cmp #' '+1
+0009CDr 2  90 27            bcc @stmt
+0009CFr 2  20 rr rr         jsr getword             ; a label
+0009D2r 2  F0 1F            beq @syn
+0009D4r 2  A5 rr            lda pc
+0009D6r 2  85 rr            sta val
+0009D8r 2  A5 rr            lda pc+1
+0009DAr 2  85 rr            sta val+1
+0009DCr 2  20 rr rr         jsr symdef
+0009DFr 2  A5 rr            lda ptr
+0009E1r 2  85 rr            sta lblp
+0009E3r 2  A5 rr            lda ptr+1
+0009E5r 2  85 rr            sta lblp+1
+0009E7r 2  20 rr rr         jsr peek
+0009EAr 2  C9 3A            cmp #':'
+0009ECr 2  D0 08            bne @stmt
+0009EEr 2  E6 rr            inc cur
+0009F0r 2  D0 04            bne @stmt               ; (always)
+0009F2r 2               @rts:
+0009F2r 2  60               rts
+0009F3r 2               @syn:
+0009F3r 2  4C rr rr         jmp syntax
+0009F6r 2               @stmt:
+0009F6r 2  20 rr rr         jsr skipsp
+0009F9r 2  C9 00            cmp #0
+0009FBr 2  F0 F5            beq @rts
+0009FDr 2  C9 3B            cmp #';'
+0009FFr 2  F0 F1            beq @rts
+000A01r 2  C9 3D            cmp #'='
+000A03r 2  D0 05            bne @s1
+000A05r 2  E6 rr            inc cur
+000A07r 2  4C rr rr         jmp d_equ
+000A0Ar 2               @s1:
+000A0Ar 2               .if OPT_STARORG
+000A0Ar 2                   cmp #'*'
+000A0Ar 2                   bne @s2
+000A0Ar 2                   inc cur
+000A0Ar 2                   jsr skipsp
+000A0Ar 2                   cmp #'='
+000A0Ar 2                   bne @syn
+000A0Ar 2                   inc cur
+000A0Ar 2                   jmp d_org
+000A0Ar 2               @s2:
+000A0Ar 2               .endif
+000A0Ar 2  C9 2E            cmp #'.'
+000A0Cr 2  D0 02            bne @s3
+000A0Er 2  E6 rr            inc cur
+000A10r 2               @s3:
+000A10r 2  20 rr rr         jsr getword
+000A13r 2  F0 DE            beq @syn
+000A15r 2  A2 00            ldx #0                  ; directive?
+000A17r 2               @dnext:
+000A17r 2  BD rr rr         lda dirtab,x
+000A1Ar 2  F0 2F            beq @mnem               ; end of table
+000A1Cr 2  A0 00            ldy #0
+000A1Er 2               @dcmp:
+000A1Er 2  BD rr rr         lda dirtab,x
+000A21r 2  D9 rr rr         cmp tok,y
+000A24r 2  D0 09            bne @dmiss
+000A26r 2  C9 00            cmp #0
+000A28r 2  F0 12            beq @dhit
+000A2Ar 2  E8               inx
+000A2Br 2  C8               iny
+000A2Cr 2  4C rr rr         jmp @dcmp
+000A2Fr 2               @dmiss:
+000A2Fr 2  BD rr rr         lda dirtab,x
+000A32r 2  F0 03            beq @dend
+000A34r 2  E8               inx
+000A35r 2  D0 F8            bne @dmiss
+000A37r 2               @dend:
+000A37r 2  E8               inx
+000A38r 2  E8               inx
+000A39r 2  4C rr rr         jmp @dnext
+000A3Cr 2               @dhit:
+000A3Cr 2  E8               inx
+000A3Dr 2  BD rr rr         lda dirtab,x
+000A40r 2  0A               asl a
+000A41r 2  AA               tax
+000A42r 2  BD rr rr         lda dirjmp+1,x
+000A45r 2  48               pha
+000A46r 2  BD rr rr         lda dirjmp,x
+000A49r 2  48               pha
+000A4Ar 2  60               rts
+000A4Br 2               @mnem:
+000A4Br 2  4C rr rr         jmp domnem
+000A4Er 2               
+000A4Er 2               ; chkend: only blanks or a comment may remain
+000A4Er 2               chkend:
+000A4Er 2  20 rr rr         jsr skipsp
+000A51r 2  C9 00            cmp #0
+000A53r 2  F0 07            beq @ok
+000A55r 2  C9 3B            cmp #';'
+000A57r 2  F0 03            beq @ok
+000A59r 2  4C rr rr         jmp syntax
+000A5Cr 2               @ok:
+000A5Cr 2  60               rts
+000A5Dr 2               
+000A5Dr 2               ; chkbyte: VAL must fit a byte (0..255 or -128..-1)
+000A5Dr 2               chkbyte:
+000A5Dr 2  A5 rr            lda val+1
+000A5Fr 2  F0 04            beq @ok
+000A61r 2  C9 FF            cmp #$FF
+000A63r 2  D0 01            bne @err
+000A65r 2               @ok:
+000A65r 2  60               rts
+000A66r 2               @err:
+000A66r 2  4C rr rr         jmp err_range
+000A69r 2               
+000A69r 2               ; emit: store A at PC (pass 2) and advance PC
+000A69r 2               emit:
+000A69r 2  A6 rr            ldx pass
+000A6Br 2  E0 02            cpx #2
+000A6Dr 2  D0 07            bne @adv
+000A6Fr 2  20 rr rr         jsr protcheck
+000A72r 2  A0 00            ldy #0
+000A74r 2  91 rr            sta (pc),y
+000A76r 2               @adv:
+000A76r 2  E6 rr            inc pc
+000A78r 2  D0 02            bne @done
+000A7Ar 2  E6 rr            inc pc+1
+000A7Cr 2               @done:
+000A7Cr 2  60               rts
+000A7Dr 2               
+000A7Dr 2               ; protcheck: refuse to write into PROT..RAMTOP (the assembler's RAM
+000A7Dr 2               ; and, in a RAM build, its program image).  Preserves A.
+000A7Dr 2               protcheck:
+000A7Dr 2  48               pha
+000A7Er 2  A5 rr            lda pc
+000A80r 2  C9 rr            cmp #<__PROT__
+000A82r 2  A5 rr            lda pc+1
+000A84r 2  E9 rr            sbc #>__PROT__
+000A86r 2  90 0A            bcc @ok
+000A88r 2  A9 rr            lda #<__RAMTOP__
+000A8Ar 2  C5 rr            cmp pc
+000A8Cr 2  A9 rr            lda #>__RAMTOP__
+000A8Er 2  E5 rr            sbc pc+1
+000A90r 2  B0 02            bcs @bad
+000A92r 2               @ok:
+000A92r 2  68               pla
+000A93r 2  60               rts
+000A94r 2               @bad:
+000A94r 2  20 rr rr         jsr fail
+000A97r 2  50 52 4F 54      .byte "PROT",0
+000A9Br 2  00           
+000A9Cr 2               
+000A9Cr 2               ; emitrel: VAL = branch target; emit offset relative to PC+1
+000A9Cr 2               emitrel:
+000A9Cr 2  A5 rr            lda pass
+000A9Er 2  C9 02            cmp #2
+000AA0r 2  F0 05            beq @calc
+000AA2r 2  A9 00            lda #0
+000AA4r 2  4C rr rr         jmp emit
+000AA7r 2               @calc:
+000AA7r 2  38               sec                     ; offset = VAL - PC - 1
+000AA8r 2  A5 rr            lda val
+000AAAr 2  E5 rr            sbc pc
+000AACr 2  85 rr            sta t0
+000AAEr 2  A5 rr            lda val+1
+000AB0r 2  E5 rr            sbc pc+1
+000AB2r 2  85 rr            sta t1
+000AB4r 2  C6 rr            dec t0
+000AB6r 2  A5 rr            lda t0
+000AB8r 2  C9 FF            cmp #$FF
+000ABAr 2  D0 02            bne @sx
+000ABCr 2  C6 rr            dec t1
+000ABEr 2               @sx:
+000ABEr 2  A5 rr            lda t0                  ; fits if T1 is the sign extension of T0
+000AC0r 2  0A               asl a
+000AC1r 2  A9 00            lda #0
+000AC3r 2  69 FF            adc #$FF                ; C=1 (negative) -> 0, else $FF
+000AC5r 2  49 FF            eor #$FF                ; negative -> $FF, else 0
+000AC7r 2  C5 rr            cmp t1
+000AC9r 2  F0 03            beq @ok
+000ACBr 2  4C rr rr         jmp err_range
+000ACEr 2               @ok:
+000ACEr 2  A5 rr            lda t0
+000AD0r 2  4C rr rr         jmp emit
+000AD3r 2               
+000AD3r 2               ; ---- directives ----------------------------------------------------------
+000AD3r 2               
+000AD3r 2               fwderr:
+000AD3r 2  20 rr rr         jsr fail
+000AD6r 2  46 57 44 20      .byte "FWD REF",0
+000ADAr 2  52 45 46 00  
+000ADEr 2               
+000ADEr 2               d_org:
+000ADEr 2  20 rr rr         jsr eval
+000AE1r 2  A5 rr            lda fwd
+000AE3r 2  D0 EE            bne fwderr
+000AE5r 2  A5 rr            lda val
+000AE7r 2  85 rr            sta pc
+000AE9r 2  A5 rr            lda val+1
+000AEBr 2  85 rr            sta pc+1
+000AEDr 2  A5 rr            lda orgseen
+000AEFr 2  D0 0C            bne @done
+000AF1r 2  A9 01            lda #1
+000AF3r 2  85 rr            sta orgseen
+000AF5r 2  A5 rr            lda val
+000AF7r 2  85 rr            sta runaddr
+000AF9r 2  A5 rr            lda val+1
+000AFBr 2  85 rr            sta runaddr+1
+000AFDr 2               @done:
+000AFDr 2  4C rr rr         jmp chkend
+000B00r 2               
+000B00r 2               d_equ:
+000B00r 2  A5 rr            lda lblp+1
+000B02r 2  D0 03            bne @haslbl
+000B04r 2  4C rr rr         jmp syntax
+000B07r 2               @haslbl:
+000B07r 2  20 rr rr         jsr eval
+000B0Ar 2  A5 rr            lda fwd
+000B0Cr 2  D0 C5            bne fwderr
+000B0Er 2  A0 08            ldy #8
+000B10r 2  A5 rr            lda val
+000B12r 2  91 rr            sta (lblp),y
+000B14r 2  C8               iny
+000B15r 2  A5 rr            lda val+1
+000B17r 2  91 rr            sta (lblp),y
+000B19r 2  4C rr rr         jmp chkend
+000B1Cr 2               
+000B1Cr 2               d_res:
+000B1Cr 2  20 rr rr         jsr eval
+000B1Fr 2  A5 rr            lda fwd
+000B21r 2  D0 B0            bne fwderr
+000B23r 2  A5 rr            lda val
+000B25r 2  85 rr            sta cnt2
+000B27r 2  A5 rr            lda val+1
+000B29r 2  85 rr            sta cnt2+1
+000B2Br 2               .if OPT_RESFILL
+000B2Br 2                   jsr skipsp
+000B2Br 2                   cmp #','
+000B2Br 2                   beq @fill
+000B2Br 2               .endif
+000B2Br 2  18               clc
+000B2Cr 2  A5 rr            lda pc
+000B2Er 2  65 rr            adc cnt2
+000B30r 2  85 rr            sta pc
+000B32r 2  A5 rr            lda pc+1
+000B34r 2  65 rr            adc cnt2+1
+000B36r 2  85 rr            sta pc+1
+000B38r 2  4C rr rr         jmp chkend
+000B3Br 2               .if OPT_RESFILL
+000B3Br 2               @fill:
+000B3Br 2                   inc cur
+000B3Br 2                   jsr eval
+000B3Br 2                   jsr chkbyte
+000B3Br 2               @floop:
+000B3Br 2                   lda cnt2
+000B3Br 2                   ora cnt2+1
+000B3Br 2                   beq @end
+000B3Br 2                   lda val
+000B3Br 2                   jsr emit
+000B3Br 2                   lda cnt2
+000B3Br 2                   bne @d1
+000B3Br 2                   dec cnt2+1
+000B3Br 2               @d1:
+000B3Br 2                   dec cnt2
+000B3Br 2                   jmp @floop
+000B3Br 2               @end:
+000B3Br 2                   jmp chkend
+000B3Br 2               .endif
+000B3Br 2               
+000B3Br 2               d_end:
+000B3Br 2  A9 01            lda #1
+000B3Dr 2  85 rr            sta endflag
+000B3Fr 2  60               rts
+000B40r 2               
+000B40r 2               d_p02:
+000B40r 2  A9 00            lda #0
+000B42r 2  85 rr            sta cpu
+000B44r 2  60               rts
+000B45r 2               
+000B45r 2               d_pc02:
+000B45r 2  A9 01            lda #1
+000B47r 2  85 rr            sta cpu
+000B49r 2  60               rts
+000B4Ar 2               
+000B4Ar 2               d_byte:
+000B4Ar 2               @item:
+000B4Ar 2  20 rr rr         jsr skipsp
+000B4Dr 2  C9 22            cmp #$22                ; double quote
+000B4Fr 2  F0 0E            beq @str
+000B51r 2  20 rr rr         jsr eval
+000B54r 2  20 rr rr         jsr chkbyte
+000B57r 2  A5 rr            lda val
+000B59r 2  20 rr rr         jsr emit
+000B5Cr 2  4C rr rr         jmp @next
+000B5Fr 2               @str:
+000B5Fr 2  E6 rr            inc cur
+000B61r 2               @sloop:
+000B61r 2  20 rr rr         jsr peek
+000B64r 2  F0 1B            beq @syn
+000B66r 2  E6 rr            inc cur
+000B68r 2  C9 22            cmp #$22
+000B6Ar 2  F0 06            beq @next
+000B6Cr 2  20 rr rr         jsr emit
+000B6Fr 2  4C rr rr         jmp @sloop
+000B72r 2               @next:
+000B72r 2  20 rr rr         jsr skipsp
+000B75r 2  C9 2C            cmp #','
+000B77r 2  D0 05            bne @end
+000B79r 2  E6 rr            inc cur
+000B7Br 2  4C rr rr         jmp @item
+000B7Er 2               @end:
+000B7Er 2  4C rr rr         jmp chkend
+000B81r 2               @syn:
+000B81r 2  4C rr rr         jmp syntax
+000B84r 2               
+000B84r 2               d_asciiz:
+000B84r 2  20 rr rr         jsr d_byte
+000B87r 2  A9 00            lda #0
+000B89r 2  4C rr rr         jmp emit
+000B8Cr 2               
+000B8Cr 2               d_word:
+000B8Cr 2               @loop:
+000B8Cr 2  20 rr rr         jsr eval
+000B8Fr 2  A5 rr            lda val
+000B91r 2  20 rr rr         jsr emit
+000B94r 2  A5 rr            lda val+1
+000B96r 2  20 rr rr         jsr emit
+000B99r 2  20 rr rr         jsr skipsp
+000B9Cr 2  C9 2C            cmp #','
+000B9Er 2  D0 05            bne @end
+000BA0r 2  E6 rr            inc cur
+000BA2r 2  4C rr rr         jmp @loop
+000BA5r 2               @end:
+000BA5r 2  4C rr rr         jmp chkend
+000BA8r 2               
+000BA8r 2               ; ---- instructions --------------------------------------------------------
+000BA8r 2               
+000BA8r 2               domnem:
+000BA8r 2               .if OPT_ROCKWELL
+000BA8r 2                   lda tok+4
+000BA8r 2                   bne @norm
+000BA8r 2                   lda tok+3               ; RMBn/SMBn/BBRn/BBSn ?
+000BA8r 2                   sec
+000BA8r 2                   sbc #'0'
+000BA8r 2                   cmp #8
+000BA8r 2                   bcs @norm
+000BA8r 2                   sta t2
+000BA8r 2                   ldx #0
+000BA8r 2               @rk:
+000BA8r 2                   lda rktab,x
+000BA8r 2                   cmp tok
+000BA8r 2                   bne @rn
+000BA8r 2                   lda rktab+1,x
+000BA8r 2                   cmp tok+1
+000BA8r 2                   bne @rn
+000BA8r 2                   lda rktab+2,x
+000BA8r 2                   cmp tok+2
+000BA8r 2                   bne @rn
+000BA8r 2                   lda cpu
+000BA8r 2                   beq @norm
+000BA8r 2                   lda t2
+000BA8r 2                   asl a
+000BA8r 2                   asl a
+000BA8r 2                   asl a
+000BA8r 2                   asl a
+000BA8r 2                   clc
+000BA8r 2                   adc rktab+3,x
+000BA8r 2                   sta opc
+000BA8r 2                   jmp rockwell
+000BA8r 2               @rn:
+000BA8r 2                   inx
+000BA8r 2                   inx
+000BA8r 2                   inx
+000BA8r 2                   inx
+000BA8r 2                   cpx #16
+000BA8r 2                   bne @rk
+000BA8r 2               .endif
+000BA8r 2               @norm:
+000BA8r 2  20 rr rr         jsr findmnem
+000BABr 2  20 rr rr         jsr parseop
+000BAEr 2  20 rr rr         jsr pickmode
+000BB1r 2  A5 rr            lda opc
+000BB3r 2  20 rr rr         jsr emit
+000BB6r 2  A6 rr            ldx mode
+000BB8r 2  BD rr rr         lda modelen,x           ; operand bytes (3 = relative branch)
+000BBBr 2  F0 1B            beq @done
+000BBDr 2  C9 03            cmp #3
+000BBFr 2  F0 1A            beq @rel
+000BC1r 2  48               pha
+000BC2r 2  C9 01            cmp #1
+000BC4r 2  D0 03            bne @lo
+000BC6r 2  20 rr rr         jsr chkbyte             ; one byte operands must fit a byte
+000BC9r 2               @lo:
+000BC9r 2  A5 rr            lda val
+000BCBr 2  20 rr rr         jsr emit
+000BCEr 2  68               pla
+000BCFr 2  C9 02            cmp #2
+000BD1r 2  D0 05            bne @done
+000BD3r 2  A5 rr            lda val+1
+000BD5r 2  20 rr rr         jsr emit
+000BD8r 2               @done:
+000BD8r 2  4C rr rr         jmp chkend
+000BDBr 2               @rel:
+000BDBr 2  20 rr rr         jsr emitrel
+000BDEr 2  4C rr rr         jmp chkend
+000BE1r 2               
+000BE1r 2               .if OPT_ROCKWELL
+000BE1r 2               rockwell:
+000BE1r 2                   lda opc
+000BE1r 2                   jsr emit
+000BE1r 2                   jsr eval
+000BE1r 2                   jsr chkbyte
+000BE1r 2                   lda val
+000BE1r 2                   jsr emit
+000BE1r 2                   lda opc
+000BE1r 2                   and #$0F
+000BE1r 2                   cmp #$0F
+000BE1r 2                   bne @done
+000BE1r 2                   jsr skipsp
+000BE1r 2                   cmp #','
+000BE1r 2                   bne @syn
+000BE1r 2                   inc cur
+000BE1r 2                   jsr eval
+000BE1r 2                   jsr emitrel
+000BE1r 2               @done:
+000BE1r 2                   jmp chkend
+000BE1r 2               @syn:
+000BE1r 2                   jmp syntax
+000BE1r 2               
+000BE1r 2               .endif
+000BE1r 2               
+000BE1r 2               ; findmnem: look TOK up in the opcode stream; MP -> its (mode, opcode) pairs
+000BE1r 2               findmnem:
+000BE1r 2  A9 rr            lda #<ops
+000BE3r 2  85 rr            sta mp
+000BE5r 2  A9 rr            lda #>ops
+000BE7r 2  85 rr            sta mp+1
+000BE9r 2               @next:
+000BE9r 2  A0 00            ldy #0
+000BEBr 2  B1 rr            lda (mp),y
+000BEDr 2  F0 2A            beq @fail
+000BEFr 2  C5 rr            cmp tok
+000BF1r 2  D0 16            bne @skip
+000BF3r 2  C8               iny
+000BF4r 2  B1 rr            lda (mp),y
+000BF6r 2  C5 rr            cmp tok+1
+000BF8r 2  D0 0F            bne @skip
+000BFAr 2  C8               iny
+000BFBr 2  B1 rr            lda (mp),y
+000BFDr 2  C5 rr            cmp tok+2
+000BFFr 2  D0 08            bne @skip
+000C01r 2  A5 rr            lda tok+3
+000C03r 2  D0 04            bne @skip
+000C05r 2  A9 03            lda #3
+000C07r 2  D0 17            bne addmp
+000C09r 2               @skip:
+000C09r 2  A0 03            ldy #3                  ; step over the name and all its pairs
+000C0Br 2               @pair:
+000C0Br 2  B1 rr            lda (mp),y
+000C0Dr 2  C8               iny
+000C0Er 2  C8               iny
+000C0Fr 2  0A               asl a                   ; bit 7 = last pair
+000C10r 2  90 F9            bcc @pair
+000C12r 2  98               tya
+000C13r 2  20 rr rr         jsr addmp
+000C16r 2  4C rr rr         jmp @next
+000C19r 2               @fail:
+000C19r 2  20 rr rr         jsr fail
+000C1Cr 2  4F 50 54 00      .byte "OPT",0
+000C20r 2               
+000C20r 2               addmp:
+000C20r 2  18               clc
+000C21r 2  65 rr            adc mp
+000C23r 2  85 rr            sta mp
+000C25r 2  90 02            bcc @r
+000C27r 2  E6 rr            inc mp+1
+000C29r 2               @r:
+000C29r 2  60               rts
+000C2Ar 2               
+000C2Ar 2               ; parseop: parse operand -> FORM, VAL, FWD
+000C2Ar 2               parseop:
+000C2Ar 2  20 rr rr         jsr skipsp
+000C2Dr 2  C9 00            cmp #0
+000C2Fr 2  F0 1C            beq @none
+000C31r 2  C9 3B            cmp #';'
+000C33r 2  F0 18            beq @none
+000C35r 2  C9 23            cmp #'#'
+000C37r 2  F0 18            beq @imm
+000C39r 2  C9 28            cmp #'('
+000C3Br 2  F0 1D            beq @ind
+000C3Dr 2  C9 41            cmp #'A'
+000C3Fr 2  D0 5D            bne @dir
+000C41r 2  A6 rr            ldx cur
+000C43r 2  BD rr rr         lda linebuf+1,x
+000C46r 2  20 rr rr         jsr isident
+000C49r 2  B0 53            bcs @dir
+000C4Br 2  E6 rr            inc cur                 ; accumulator
+000C4Dr 2               @none:
+000C4Dr 2  A9 00            lda #F_NONE
+000C4Fr 2  F0 6F            beq @set
+000C51r 2               @imm:
+000C51r 2  E6 rr            inc cur
+000C53r 2  20 rr rr         jsr eval
+000C56r 2  A9 01            lda #F_IMM
+000C58r 2  D0 66            bne @set
+000C5Ar 2               @ind:
+000C5Ar 2  E6 rr            inc cur
+000C5Cr 2  20 rr rr         jsr eval
+000C5Fr 2  20 rr rr         jsr skipsp
+000C62r 2  C9 2C            cmp #','
+000C64r 2  F0 20            beq @inx
+000C66r 2  C9 29            cmp #')'
+000C68r 2  D0 59            bne @syn
+000C6Ar 2  E6 rr            inc cur
+000C6Cr 2  20 rr rr         jsr skipsp
+000C6Fr 2  C9 2C            cmp #','
+000C71r 2  D0 0F            bne @ind1
+000C73r 2  E6 rr            inc cur
+000C75r 2  20 rr rr         jsr skipsp
+000C78r 2  C9 59            cmp #'Y'
+000C7Ar 2  D0 47            bne @syn
+000C7Cr 2  E6 rr            inc cur
+000C7Er 2  A9 05            lda #F_INDY
+000C80r 2  D0 3E            bne @set
+000C82r 2               @ind1:
+000C82r 2  A9 07            lda #F_IND
+000C84r 2  D0 3A            bne @set
+000C86r 2               @inx:
+000C86r 2  E6 rr            inc cur
+000C88r 2  20 rr rr         jsr skipsp
+000C8Br 2  C9 58            cmp #'X'
+000C8Dr 2  D0 34            bne @syn
+000C8Fr 2  E6 rr            inc cur
+000C91r 2  20 rr rr         jsr skipsp
+000C94r 2  C9 29            cmp #')'
+000C96r 2  D0 2B            bne @syn
+000C98r 2  E6 rr            inc cur
+000C9Ar 2  A9 06            lda #F_INX
+000C9Cr 2  D0 22            bne @set
+000C9Er 2               @dir:
+000C9Er 2  20 rr rr         jsr eval
+000CA1r 2  20 rr rr         jsr skipsp
+000CA4r 2  C9 2C            cmp #','
+000CA6r 2  F0 04            beq @idx
+000CA8r 2  A9 02            lda #F_DIR
+000CAAr 2  D0 14            bne @set
+000CACr 2               @idx:
+000CACr 2  E6 rr            inc cur
+000CAEr 2  20 rr rr         jsr skipsp
+000CB1r 2  A2 03            ldx #F_DIRX
+000CB3r 2  C9 58            cmp #'X'
+000CB5r 2  F0 06            beq @idxok
+000CB7r 2  A2 04            ldx #F_DIRY
+000CB9r 2  C9 59            cmp #'Y'
+000CBBr 2  D0 06            bne @syn
+000CBDr 2               @idxok:
+000CBDr 2  E6 rr            inc cur
+000CBFr 2  8A               txa
+000CC0r 2               @set:
+000CC0r 2  85 rr            sta form
+000CC2r 2  60               rts
+000CC3r 2               @syn:
+000CC3r 2  4C rr rr         jmp syntax
+000CC6r 2               
+000CC6r 2               ; pickmode: choose opcode for MN + FORM -> OPC, MODE
+000CC6r 2               pickmode:
+000CC6r 2  A9 00            lda #0
+000CC8r 2  85 rr            sta t0                  ; t0 = operand usable as zero page
+000CCAr 2  A5 rr            lda val+1
+000CCCr 2  D0 0C            bne @zdone
+000CCEr 2  A5 rr            lda form
+000CD0r 2  C9 05            cmp #F_INDY
+000CD2r 2  B0 04            bcs @zok                ; indirect forms: forward refs count as zp
+000CD4r 2  A5 rr            lda fwd
+000CD6r 2  D0 02            bne @zdone
+000CD8r 2               @zok:
+000CD8r 2  E6 rr            inc t0
+000CDAr 2               @zdone:
+000CDAr 2  A5 rr            lda form
+000CDCr 2  0A               asl a
+000CDDr 2  0A               asl a
+000CDEr 2  AA               tax
+000CDFr 2               @try:
+000CDFr 2  BC rr rr         ldy forms,x
+000CE2r 2  C0 FF            cpy #$FF
+000CE4r 2  F0 1B            beq @fail
+000CE6r 2  86 rr            stx t1
+000CE8r 2  98               tya
+000CE9r 2  10 04            bpl @go
+000CEBr 2  A6 rr            ldx t0
+000CEDr 2  F0 09            beq @next
+000CEFr 2               @go:
+000CEFr 2  29 7F            and #$7F
+000CF1r 2  85 rr            sta mode
+000CF3r 2  20 rr rr         jsr findop
+000CF6r 2  B0 06            bcs @found
+000CF8r 2               @next:
+000CF8r 2  A6 rr            ldx t1
+000CFAr 2  E8               inx
+000CFBr 2  4C rr rr         jmp @try
+000CFEr 2               @found:
+000CFEr 2  85 rr            sta opc
+000D00r 2  60               rts
+000D01r 2               @fail:
+000D01r 2  20 rr rr         jsr fail
+000D04r 2  4D 4F 44 45      .byte "MODE",0
+000D08r 2  00           
+000D09r 2               
+000D09r 2               ; findop: find MODE for the current mnemonic (honouring CPU).
+000D09r 2               ; C=1 and A = opcode if found
+000D09r 2               findop:
+000D09r 2  A0 00            ldy #0
+000D0Br 2               @loop:
+000D0Br 2  B1 rr            lda (mp),y
+000D0Dr 2  AA               tax
+000D0Er 2  29 0F            and #$0F
+000D10r 2  C5 rr            cmp mode
+000D12r 2  D0 0E            bne @next
+000D14r 2  8A               txa
+000D15r 2  29 40            and #$40
+000D17r 2  F0 04            beq @ok
+000D19r 2  A5 rr            lda cpu
+000D1Br 2  F0 05            beq @next
+000D1Dr 2               @ok:
+000D1Dr 2  C8               iny
+000D1Er 2  B1 rr            lda (mp),y
+000D20r 2  38               sec
+000D21r 2  60               rts
+000D22r 2               @next:
+000D22r 2  8A               txa
+000D23r 2  30 04            bmi @none
+000D25r 2  C8               iny
+000D26r 2  C8               iny
+000D27r 2  D0 E2            bne @loop
+000D29r 2               @none:
+000D29r 2  18               clc
+000D2Ar 2  60               rts
+000D2Br 2               
+000D2Br 1               
+000D2Br 1                       .segment "RODATA"
+000000r 1                       .include "tables.inc"
+000000r 2               ; ---------------------------------------------------------------------------
+000000r 2               ; tables.inc -- small lookup tables
+000000r 2               ; ---------------------------------------------------------------------------
+000000r 2  E8 03 64 00  p10:    .word 1000, 100, 10, 1
+000004r 2  0A 00 01 00  
+000008r 2               
+000008r 2               modelen:                    ; operand bytes per addressing mode
+000008r 2  00 00 01 01          .byte 0,0,1,1,1,1,2,2,2,2,1,1,3,1,2
+00000Cr 2  01 01 02 02  
+000010r 2  02 02 01 01  
+000017r 2               
+000017r 2               ; candidate modes per operand form (bit 7 = needs zero page operand)
+000017r 2               forms:
+000017r 2  00 01 FF FF          .byte M_IMP,        M_ACC, $FF,   $FF     ; F_NONE
+00001Br 2  02 FF FF FF          .byte M_IMM,        $FF,   $FF,   $FF     ; F_IMM
+00001Fr 2  83 06 0C FF          .byte M_ZP|$80,     M_ABS, M_REL, $FF     ; F_DIR
+000023r 2  84 07 FF FF          .byte M_ZPX|$80,    M_ABX, $FF,   $FF     ; F_DIRX
+000027r 2  85 08 FF FF          .byte M_ZPY|$80,    M_ABY, $FF,   $FF     ; F_DIRY
+00002Br 2  8B FF FF FF          .byte M_INY|$80,    $FF,   $FF,   $FF     ; F_INDY
+00002Fr 2  8A 0E FF FF          .byte M_INX|$80,    M_IAX, $FF,   $FF     ; F_INX
+000033r 2  8D 09 FF FF          .byte M_IZP|$80,    M_IND, $FF,   $FF     ; F_IND
+000037r 2               
+000037r 2               ; directives: name, 0, number.  A leading '.' is optional in source.
+000037r 2               dirtab:
+000037r 2  4F 52 47 00          .byte "ORG",0,    D_ORG
+00003Br 2  00           
+00003Cr 2  42 59 54 45          .byte "BYTE",0,   D_BYTE
+000040r 2  00 01        
+000042r 2  44 42 00 01          .byte "DB",0,     D_BYTE
+000046r 2  57 4F 52 44          .byte "WORD",0,   D_WORD
+00004Ar 2  00 02        
+00004Cr 2  44 57 00 02          .byte "DW",0,     D_WORD
+000050r 2  52 45 53 00          .byte "RES",0,    D_RES
+000054r 2  03           
+000055r 2  45 51 55 00          .byte "EQU",0,    D_EQU
+000059r 2  04           
+00005Ar 2  45 4E 44 00          .byte "END",0,    D_END
+00005Er 2  05           
+00005Fr 2  41 53 43 49          .byte "ASCIIZ",0, D_ASCIIZ
+000063r 2  49 5A 00 06  
+000067r 2  50 30 32 00          .byte "P02",0,    D_P02
+00006Br 2  07           
+00006Cr 2  50 43 30 32          .byte "PC02",0,   D_PC02
+000070r 2  00 08        
+000072r 2  00                   .byte 0
+000073r 2               
+000073r 2               dirjmp:
+000073r 2  rr rr rr rr          .word d_org-1, d_byte-1, d_word-1, d_res-1, d_equ-1
+000077r 2  rr rr rr rr  
+00007Br 2  rr rr        
+00007Dr 2  rr rr rr rr          .word d_end-1, d_asciiz-1, d_p02-1, d_pc02-1
+000081r 2  rr rr rr rr  
+000085r 2               
+000085r 2               ; Rockwell/WDC bit instructions: name, base opcode (+ bit*16)
+000085r 2               .if OPT_ROCKWELL
+000085r 2               rktab:
+000085r 2                       .byte "RMB", $07
+000085r 2                       .byte "SMB", $87
+000085r 2                       .byte "BBR", $0F
+000085r 2                       .byte "BBS", $8F
+000085r 2               .endif
+000085r 2               
+000085r 2               ; command letters and handlers (address-1, entered with RTS)
+000085r 2               cmdtab:
+000085r 2  41                   .byte 'A'
+000086r 2  rr rr                .word ed_add-1
+000088r 2  52                   .byte 'R'
+000089r 2  rr rr                .word ed_repl-1
+00008Br 2  44                   .byte 'D'
+00008Cr 2  rr rr                .word ed_del-1
+00008Er 2  4C                   .byte 'L'
+00008Fr 2  rr rr                .word ed_list-1
+000091r 2  4E                   .byte 'N'
+000092r 2  rr rr                .word ed_new-1
+000094r 2               .if OPT_SYMLIST
+000094r 2  54                   .byte 'T'
+000095r 2  rr rr                .word ed_syms-1
+000097r 2               .endif
+000097r 2  4D                   .byte 'M'
+000098r 2  rr rr                .word assemble-1
+00009Ar 2  47                   .byte 'G'
+00009Br 2  rr rr                .word run-1
+00009Dr 2  53                   .byte 'S'
+00009Er 2  rr rr                .word save-1
+0000A0r 2  50                   .byte 'P'
+0000A1r 2  rr rr                .word load-1
+0000A3r 2  58                   .byte 'X'
+0000A4r 2  rr rr                .word exit-1
+0000A6r 2  3F                   .byte '?'
+0000A7r 2  rr rr                .word help-1
+0000A9r 2               NCMD = 11+OPT_SYMLIST
+0000A9r 2               
+0000A9r 1                       .include "optab.inc"
+0000A9r 2               ; GENERATED by tools/gen_optab.py -- do not edit
+0000A9r 2               
+0000A9r 2               ; mnemonic stream: name(3), then (mode, opcode) pairs; mode bits 0-3 = mode,
+0000A9r 2               ; bit 6 = 65C02 only, bit 7 = last pair; a zero byte ends the table
+0000A9r 2               
+0000A9r 2               ops:
+0000A9r 2  41 44 43 0A          .byte "ADC",$0A,$61,$03,$65,$02,$69,$06,$6D,$0B,$71,$4D,$72,$04,$75,$08,$79,$87,$7D
+0000ADr 2  61 03 65 02  
+0000B1r 2  69 06 6D 0B  
+0000BEr 2  41 4E 44 0A          .byte "AND",$0A,$21,$03,$25,$02,$29,$06,$2D,$0B,$31,$4D,$32,$04,$35,$08,$39,$87,$3D
+0000C2r 2  21 03 25 02  
+0000C6r 2  29 06 2D 0B  
+0000D3r 2  41 53 4C 03          .byte "ASL",$03,$06,$01,$0A,$06,$0E,$04,$16,$87,$1E
+0000D7r 2  06 01 0A 06  
+0000DBr 2  0E 04 16 87  
+0000E0r 2  42 43 43 8C          .byte "BCC",$8C,$90
+0000E4r 2  90           
+0000E5r 2  42 43 53 8C          .byte "BCS",$8C,$B0
+0000E9r 2  B0           
+0000EAr 2  42 45 51 8C          .byte "BEQ",$8C,$F0
+0000EEr 2  F0           
+0000EFr 2  42 49 54 03          .byte "BIT",$03,$24,$06,$2C,$44,$34,$47,$3C,$C2,$89
+0000F3r 2  24 06 2C 44  
+0000F7r 2  34 47 3C C2  
+0000FCr 2  42 4D 49 8C          .byte "BMI",$8C,$30
+000100r 2  30           
+000101r 2  42 4E 45 8C          .byte "BNE",$8C,$D0
+000105r 2  D0           
+000106r 2  42 50 4C 8C          .byte "BPL",$8C,$10
+00010Ar 2  10           
+00010Br 2  42 52 41 CC          .byte "BRA",$CC,$80
+00010Fr 2  80           
+000110r 2  42 52 4B 80          .byte "BRK",$80,$00
+000114r 2  00           
+000115r 2  42 56 43 8C          .byte "BVC",$8C,$50
+000119r 2  50           
+00011Ar 2  42 56 53 8C          .byte "BVS",$8C,$70
+00011Er 2  70           
+00011Fr 2  43 4C 43 80          .byte "CLC",$80,$18
+000123r 2  18           
+000124r 2  43 4C 44 80          .byte "CLD",$80,$D8
+000128r 2  D8           
+000129r 2  43 4C 49 80          .byte "CLI",$80,$58
+00012Dr 2  58           
+00012Er 2  43 4C 56 80          .byte "CLV",$80,$B8
+000132r 2  B8           
+000133r 2  43 4D 50 0A          .byte "CMP",$0A,$C1,$03,$C5,$02,$C9,$06,$CD,$0B,$D1,$4D,$D2,$04,$D5,$08,$D9,$87,$DD
+000137r 2  C1 03 C5 02  
+00013Br 2  C9 06 CD 0B  
+000148r 2  43 50 58 02          .byte "CPX",$02,$E0,$03,$E4,$86,$EC
+00014Cr 2  E0 03 E4 86  
+000150r 2  EC           
+000151r 2  43 50 59 02          .byte "CPY",$02,$C0,$03,$C4,$86,$CC
+000155r 2  C0 03 C4 86  
+000159r 2  CC           
+00015Ar 2  44 45 43 41          .byte "DEC",$41,$3A,$03,$C6,$06,$CE,$04,$D6,$87,$DE
+00015Er 2  3A 03 C6 06  
+000162r 2  CE 04 D6 87  
+000167r 2  44 45 58 80          .byte "DEX",$80,$CA
+00016Br 2  CA           
+00016Cr 2  44 45 59 80          .byte "DEY",$80,$88
+000170r 2  88           
+000171r 2  45 4F 52 0A          .byte "EOR",$0A,$41,$03,$45,$02,$49,$06,$4D,$0B,$51,$4D,$52,$04,$55,$08,$59,$87,$5D
+000175r 2  41 03 45 02  
+000179r 2  49 06 4D 0B  
+000186r 2  49 4E 43 41          .byte "INC",$41,$1A,$03,$E6,$06,$EE,$04,$F6,$87,$FE
+00018Ar 2  1A 03 E6 06  
+00018Er 2  EE 04 F6 87  
+000193r 2  49 4E 58 80          .byte "INX",$80,$E8
+000197r 2  E8           
+000198r 2  49 4E 59 80          .byte "INY",$80,$C8
+00019Cr 2  C8           
+00019Dr 2  4A 4D 50 06          .byte "JMP",$06,$4C,$09,$6C,$CE,$7C
+0001A1r 2  4C 09 6C CE  
+0001A5r 2  7C           
+0001A6r 2  4A 53 52 86          .byte "JSR",$86,$20
+0001AAr 2  20           
+0001ABr 2  4C 44 41 0A          .byte "LDA",$0A,$A1,$03,$A5,$02,$A9,$06,$AD,$0B,$B1,$4D,$B2,$04,$B5,$08,$B9,$87,$BD
+0001AFr 2  A1 03 A5 02  
+0001B3r 2  A9 06 AD 0B  
+0001C0r 2  4C 44 58 02          .byte "LDX",$02,$A2,$03,$A6,$06,$AE,$05,$B6,$88,$BE
+0001C4r 2  A2 03 A6 06  
+0001C8r 2  AE 05 B6 88  
+0001CDr 2  4C 44 59 02          .byte "LDY",$02,$A0,$03,$A4,$06,$AC,$04,$B4,$87,$BC
+0001D1r 2  A0 03 A4 06  
+0001D5r 2  AC 04 B4 87  
+0001DAr 2  4C 53 52 03          .byte "LSR",$03,$46,$01,$4A,$06,$4E,$04,$56,$87,$5E
+0001DEr 2  46 01 4A 06  
+0001E2r 2  4E 04 56 87  
+0001E7r 2  4E 4F 50 80          .byte "NOP",$80,$EA
+0001EBr 2  EA           
+0001ECr 2  4F 52 41 0A          .byte "ORA",$0A,$01,$03,$05,$02,$09,$06,$0D,$0B,$11,$4D,$12,$04,$15,$08,$19,$87,$1D
+0001F0r 2  01 03 05 02  
+0001F4r 2  09 06 0D 0B  
+000201r 2  50 48 41 80          .byte "PHA",$80,$48
+000205r 2  48           
+000206r 2  50 48 50 80          .byte "PHP",$80,$08
+00020Ar 2  08           
+00020Br 2  50 48 58 C0          .byte "PHX",$C0,$DA
+00020Fr 2  DA           
+000210r 2  50 48 59 C0          .byte "PHY",$C0,$5A
+000214r 2  5A           
+000215r 2  50 4C 41 80          .byte "PLA",$80,$68
+000219r 2  68           
+00021Ar 2  50 4C 50 80          .byte "PLP",$80,$28
+00021Er 2  28           
+00021Fr 2  50 4C 58 C0          .byte "PLX",$C0,$FA
+000223r 2  FA           
+000224r 2  50 4C 59 C0          .byte "PLY",$C0,$7A
+000228r 2  7A           
+000229r 2  52 4F 4C 03          .byte "ROL",$03,$26,$01,$2A,$06,$2E,$04,$36,$87,$3E
+00022Dr 2  26 01 2A 06  
+000231r 2  2E 04 36 87  
+000236r 2  52 4F 52 03          .byte "ROR",$03,$66,$01,$6A,$06,$6E,$04,$76,$87,$7E
+00023Ar 2  66 01 6A 06  
+00023Er 2  6E 04 76 87  
+000243r 2  52 54 49 80          .byte "RTI",$80,$40
+000247r 2  40           
+000248r 2  52 54 53 80          .byte "RTS",$80,$60
+00024Cr 2  60           
+00024Dr 2  53 42 43 0A          .byte "SBC",$0A,$E1,$03,$E5,$02,$E9,$06,$ED,$0B,$F1,$4D,$F2,$04,$F5,$08,$F9,$87,$FD
+000251r 2  E1 03 E5 02  
+000255r 2  E9 06 ED 0B  
+000262r 2  53 45 43 80          .byte "SEC",$80,$38
+000266r 2  38           
+000267r 2  53 45 44 80          .byte "SED",$80,$F8
+00026Br 2  F8           
+00026Cr 2  53 45 49 80          .byte "SEI",$80,$78
+000270r 2  78           
+000271r 2  53 54 41 0A          .byte "STA",$0A,$81,$03,$85,$06,$8D,$0B,$91,$4D,$92,$04,$95,$08,$99,$87,$9D
+000275r 2  81 03 85 06  
+000279r 2  8D 0B 91 4D  
+000284r 2  53 54 58 03          .byte "STX",$03,$86,$06,$8E,$85,$96
+000288r 2  86 06 8E 85  
+00028Cr 2  96           
+00028Dr 2  53 54 59 03          .byte "STY",$03,$84,$06,$8C,$84,$94
+000291r 2  84 06 8C 84  
+000295r 2  94           
+000296r 2  53 54 5A 43          .byte "STZ",$43,$64,$44,$74,$46,$9C,$C7,$9E
+00029Ar 2  64 44 74 46  
+00029Er 2  9C C7 9E     
+0002A1r 2  54 41 58 80          .byte "TAX",$80,$AA
+0002A5r 2  AA           
+0002A6r 2  54 41 59 80          .byte "TAY",$80,$A8
+0002AAr 2  A8           
+0002ABr 2  54 52 42 43          .byte "TRB",$43,$14,$C6,$1C
+0002AFr 2  14 C6 1C     
+0002B2r 2  54 53 42 43          .byte "TSB",$43,$04,$C6,$0C
+0002B6r 2  04 C6 0C     
+0002B9r 2  54 53 58 80          .byte "TSX",$80,$BA
+0002BDr 2  BA           
+0002BEr 2  54 58 41 80          .byte "TXA",$80,$8A
+0002C2r 2  8A           
+0002C3r 2  54 58 53 80          .byte "TXS",$80,$9A
+0002C7r 2  9A           
+0002C8r 2  54 59 41 80          .byte "TYA",$80,$98
+0002CCr 2  98           
+0002CDr 2  00                   .byte 0
+0002CEr 2               
+0002CEr 1               
